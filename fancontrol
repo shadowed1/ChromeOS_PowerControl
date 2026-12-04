@@ -148,7 +148,6 @@ update_status() {
     fi
 }
 
-# Every control loop PID, including orphaned boot-time duplicates.
 loop_pids() {
     pgrep -f "[f]ancontrol __fancontrol_monitor__" 2>/dev/null
 }
@@ -333,8 +332,6 @@ stop() {
         sudo rm -f "$PID_FILE"
     fi
 
-    # Sweep every remaining loop, so boot-time duplicates (which never wrote
-    # their own PID) are not left behind fighting over the EC duty cycle.
     PIDS=$(loop_pids)
     if [[ -n "$PIDS" ]]; then
         echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Ending duplicate FanControl loops: $PIDS${RESET}" | tee -a "$LOG_FILE"
@@ -355,7 +352,9 @@ stop() {
 
     sudo rm -f "$RUN_FLAG"
     update_status 0
+    echo "${YELLOW}"
     sudo ectool autofanctrl
+    echo "${RESET}"
 }
 
 
@@ -536,8 +535,6 @@ case "$1" in
     fi
         ;;
     __fancontrol_monitor__)
-        # Single-instance lock: whichever loop claims it first wins, so the
-        # /etc/init boot job and a manual `fancontrol start` cannot both run.
         exec 9>"$LOCK_FILE"
         if ! flock -n 9; then
             echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - FanControl loop already running, duplicate start skipped.${RESET}" | tee -a "$LOG_FILE"
