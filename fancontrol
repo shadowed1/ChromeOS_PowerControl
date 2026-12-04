@@ -19,6 +19,7 @@ RUN_FLAG="$INSTALL_DIR/.fancontrol_running"
 PID_FILE="$INSTALL_DIR/.fancontrol_pid"
 LOG_FILE="/var/log/fancontrol.log"
 MONITOR_PID_FILE="$INSTALL_DIR/.fancontrol_monitor.pid"
+LOCK_FILE="/tmp/fancontrol.lock"
 timestamp=$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1)
 CONF_SOURCE="$INSTALL_DIR/fancontrol.conf"
 CONF_TARGET="/etc/init/fancontrol.conf"
@@ -147,9 +148,15 @@ update_status() {
     fi
 }
 
+# Every control loop PID, including orphaned boot-time duplicates.
+loop_pids() {
+    pgrep -f "[f]ancontrol __fancontrol_monitor__" 2>/dev/null
+}
+
 cleanup() {
     echo "${YELLOW} $(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Restoring automatic fan control..." | tee -a "$LOG_FILE"
     sudo ectool autofanctrl 2>/dev/null
+    flock -u 9 2>/dev/null
     echo "${RESET}"
     sudo rm -f "$RUN_FLAG" "$PID_FILE"
     exit 0
@@ -315,7 +322,7 @@ start() {
 stop() {
     if [ -f "$PID_FILE" ]; then
         PID=$(cat "$PID_FILE")
-        if ps -p "$PID" > /dev/null 2>&1; then
+        if [[ -n "$PID" ]] && ps -p "$PID" > /dev/null 2>&1; then
             PGID=$(ps -o pgid= "$PID" | grep -o '[0-9]*')
             echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - FanControl Stopped (PGID $PGID)...${RESET}" | tee -a "$LOG_FILE"
             kill -- -"$PGID" 2>/dev/null
@@ -325,6 +332,27 @@ stop() {
         fi
         sudo rm -f "$PID_FILE"
     fi
+
+    # Sweep every remaining loop, so boot-time duplicates (which never wrote
+    # their own PID) are not left behind fighting over the EC duty cycle.
+    PIDS=$(loop_pids)
+    if [[ -n "$PIDS" ]]; then
+        echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Ending duplicate FanControl loops: $PIDS${RESET}" | tee -a "$LOG_FILE"
+        for p in $PIDS; do
+            kill "$p" 2>/dev/null
+        done
+        for _ in 1 2 3; do
+            PIDS=$(loop_pids)
+            [[ -z "$PIDS" ]] && break
+            sleep 1
+        done
+        if [[ -n "$PIDS" ]]; then
+            for p in $PIDS; do
+                kill -9 "$p" 2>/dev/null
+            done
+        fi
+    fi
+
     sudo rm -f "$RUN_FLAG"
     update_status 0
     sudo ectool autofanctrl
@@ -508,6 +536,13 @@ case "$1" in
     fi
         ;;
     __fancontrol_monitor__)
+        # Single-instance lock: whichever loop claims it first wins, so the
+        # /etc/init boot job and a manual `fancontrol start` cannot both run.
+        exec 9>"$LOCK_FILE"
+        if ! flock -n 9; then
+            echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - FanControl loop already running, duplicate start skipped.${RESET}" | tee -a "$LOG_FILE"
+            exit 0
+        fi
         echo $$ > "$PID_FILE"
         touch "$RUN_FLAG"
         FAN_COUNT=$(sudo ectool pwmgetnumfans | awk -F= '{print $2}' | sed -e 's/ //g')
