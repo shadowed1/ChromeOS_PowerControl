@@ -663,7 +663,7 @@ uninstall_script() {
 }
 
 reinstall_script() {
-    curl -L https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/ChromeOS_PowerControl_Installer.sh -o /home/chronos/user/ChromeOS_PowerControl_Installer.sh
+    curl -L https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/ChromeOS_PowerControl_Installer.sh -o /home/chronos/user/ChromeOS_PowerControl_Installer.sh
     sudo mkdir -p /usr/local/bin
     sudo bash /home/chronos/user/ChromeOS_PowerControl_Installer.sh
     exit 0
@@ -737,11 +737,11 @@ gui() {
 echo "${RESET}${MAGENTA}${BOLD}"
 echo "GUI app for Crostini (run in Linux): ${RESET}${MAGENTA}"
 echo
-echo 'bash <(curl -s "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/bin/powercontrol_gui_crostini.sh?$(date +%s)")'
+echo 'bash <(curl -s "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/bin/powercontrol_gui_crostini.sh?$(date +%s)")'
 echo "${RESET}"
 echo "${GREEN}${BOLD}GUI app for Chard (run inside Chard's Xfce4-terminal): ${RESET}${GREEN}"
 echo
-echo 'bash <(curl -s "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/bin/powercontrol_gui_chard.sh?$(date +%s)")'
+echo 'bash <(curl -s "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/bin/powercontrol_gui_chard.sh?$(date +%s)")'
 echo "${RESET}"
 }
 
@@ -945,7 +945,7 @@ case "$1" in
             CURRENT_VER=$(cat "$INSTALL_DIR/version")
             CURRENT_VER_NO=$(echo "$CURRENT_VER" | sed -e 's/VERSION=//' -e 's/"//g' -e 's/\.//g' -e 's/^0*//')
     
-            LATEST_VER=$(curl -Ls https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/version)
+            LATEST_VER=$(curl -Ls https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/version)
             LATEST_VER_NO=$(echo "$LATEST_VER" | sed -e 's/VERSION=//' -e 's/"//g' -e 's/\.//g' -e 's/^0*//')
     
             if (( 10#$CURRENT_VER_NO < 10#$LATEST_VER_NO )); then
@@ -955,7 +955,7 @@ case "$1" in
                 choice=${choice:-Y}
                 if [[ "$choice" =~ ^[Yy]$ ]]; then
                     echo "${RESET}${GREEN}Reinstalling!${RESET}"
-                    bash <(curl -s "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/Reinstall_ChromeOS_PowerControl.sh?$(date +%s)")
+                    bash <(curl -s "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/Reinstall_ChromeOS_PowerControl.sh?$(date +%s)")
                 else
                     echo "${RED}Skipping reinstall.${RESET}"
                 fi
