@@ -534,6 +534,8 @@ _TOOLTIPS = {
     "STEP_UP":       "How many % points the fan speed increases each poll when heating up.",
     "STEP_DOWN":     "How many % points the fan speed decreases each poll when cooling down.",
     "FAN_POLL":      "How often FanControl polls temperature and adjusts fan speed (seconds).",
+    "TEMP_AVG":      "How many temperature readings FanControl averages before acting. Higher is smoother and less likely to hunt.",
+    "FAN_TOP_MODE":  "0 = above the fan's closed-loop RPM ceiling FanControl uses raw duty cycle for maximum airflow. 1 = stay closed loop (clamped to the ceiling).",
 
     "CHARGE_MAX":    "Maximum battery charge level. Keeping this below 100% reduces long-term battery wear.",
 
@@ -867,6 +869,7 @@ class ConfigEditor(Gtk.Window):
                 ("STEP_UP",       "Fan Step Up (%)",           "slider",  1,  20,  1,   True),
                 ("STEP_DOWN",     "Fan Step Down (%)",         "slider",  1,  20,  1,   True),
                 ("FAN_POLL",      "Fan Poll Interval (s)",     "slider",  1,  10,  1,   True),
+                ("TEMP_AVG",      "Temp Smoothing (readings)", "slider",  1,  10,  1,   True),
             ], "fan"),
             ("BatteryControl", [
                 ("CHARGE_MAX",    "Maximum Charge (%)",        "slider", 20, 100,  1,   True),
