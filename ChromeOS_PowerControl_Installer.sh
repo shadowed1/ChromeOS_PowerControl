@@ -553,6 +553,13 @@ declare -a ordered_keys=(
   "FAN_POLL"
   "STEP_UP"
   "STEP_DOWN"
+  "TEMP_AVG"
+  "FAN_RPM_MODE"
+  "FAN_TOP_MODE"
+  "FAN_PEAK_RPM"
+  "FAN_MAX_RPM"
+  "FAN_RPM_CEILING"
+  "FAN_MIN_SPIN_RPM"
   "FANCONTROL_STATUS"
   "GPU_TYPE"
   "GPU_FREQ_PATH"
@@ -587,7 +594,7 @@ declare -a ordered_categories=("PowerControl" "BatteryControl" "FanControl" "GPU
 declare -A categories=(
   ["PowerControl"]="MAX_TEMP MIN_TEMP MAX_PERF_PCT MIN_PERF_PCT HOTZONE CPU_POLL RAMP_UP RAMP_DOWN POWERCONTROL_STATUS"
   ["BatteryControl"]="CHARGE_MAX BATTERYCONTROL_STATUS"
-  ["FanControl"]="MIN_FAN MAX_FAN FAN_MIN_TEMP FAN_MAX_TEMP STEP_UP STEP_DOWN FAN_POLL FANCONTROL_STATUS"
+  ["FanControl"]="MIN_FAN MAX_FAN FAN_MIN_TEMP FAN_MAX_TEMP STEP_UP STEP_DOWN FAN_POLL TEMP_AVG FAN_TOP_MODE FAN_RPM_MODE FAN_PEAK_RPM FAN_MAX_RPM FAN_RPM_CEILING FAN_MIN_SPIN_RPM FANCONTROL_STATUS"
   ["GPUControl"]="GPU_MAX_FREQ GPUCONTROL_STATUS"
   ["SleepControl"]="BATTERY_DELAY BATTERY_BACKLIGHT BATTERY_DIM_DELAY POWER_DELAY POWER_BACKLIGHT POWER_DIM_DELAY AUDIO_DETECTION_BATTERY AUDIO_DETECTION_POWER LIDSLEEP_BATTERY LIDSLEEP_POWER SLEEPCONTROL_STATUS"
   ["Platform Configuration"]="IS_AMD IS_INTEL IS_ARM PERF_PATH PERF_PATHS TURBO_PATH GPU_TYPE GPU_FREQ_PATH ORIGINAL_GPU_MAX_FREQ PP_OD_FILE AMD_SELECTED_SCLK_INDEX BACKLIGHT_NAME BRIGHTNESS_PATH MAX_BRIGHTNESS_PATH"
@@ -612,6 +619,13 @@ if [[ -z "${FAN_MAX_TEMP}" ]]; then FAN_MAX_TEMP=89; fi
 if [[ -z "${STEP_UP}" ]]; then STEP_UP=2; fi
 if [[ -z "${STEP_DOWN}" ]]; then STEP_DOWN=1; fi
 if [[ -z "${FAN_POLL}" ]]; then FAN_POLL=2; fi
+if [[ -z "${TEMP_AVG}" ]]; then TEMP_AVG=3; fi
+if [[ -z "${FAN_RPM_MODE}" ]]; then FAN_RPM_MODE=1; fi
+if [[ -z "${FAN_TOP_MODE}" ]]; then FAN_TOP_MODE=0; fi
+if [[ -z "${FAN_PEAK_RPM}" ]]; then FAN_PEAK_RPM=0; fi
+if [[ -z "${FAN_MAX_RPM}" ]]; then FAN_MAX_RPM=0; fi
+if [[ -z "${FAN_RPM_CEILING}" ]]; then FAN_RPM_CEILING=0; fi
+if [[ -z "${FAN_MIN_SPIN_RPM}" ]]; then FAN_MIN_SPIN_RPM=0; fi
 if [[ -z "${FANCONTROL_STATUS}" ]]; then FANCONTROL_STATUS=0; fi
 if [[ -z "${GPUCONTROL_STATUS}" ]]; then GPUCONTROL_STATUS=0; fi
 if [[ -z "${BATTERY_DELAY}" ]]; then BATTERY_DELAY=13; fi
@@ -826,6 +840,15 @@ echo
 start_component_now "BatteryControl" "$INSTALL_DIR/batterycontrol"
 start_component_now "PowerControl" "$INSTALL_DIR/powercontrol"
 if [ "$SKIP_FANCONTROL" = false ]; then
+    echo "${YELLOW}${BOLD}Calibrating FanControl: measuring what this fan really does at 100% duty...${RESET}"
+    echo "${YELLOW}(the fan will spin up for about 45 seconds)${RESET}"
+    echo ""
+    if sudo "$INSTALL_DIR/fancontrol" calibrate; then
+        echo ""
+    else
+        echo "${RED}FanControl calibration failed - FanControl will fall back to duty cycle control.${RESET}"
+        echo ""
+    fi
     start_component_now "FanControl" "$INSTALL_DIR/fancontrol"
 else
     echo "${YELLOW}FanControl start skipped - passively cooled device.${RESET}"
@@ -968,6 +991,10 @@ sleep 0.01
 echo "║  sudo fancontrol start            # Start FanControl                                                               ║"
 sleep 0.01
 echo "║  sudo fancontrol stop             # Stop FanControl                                                                ║"
+sleep 0.01
+echo "║  sudo fancontrol calibrate        # Measure this fan's real RPM range (runs at install)                            ║"
+sleep 0.01
+echo "║  sudo fancontrol test 60          # Drive the fan at 60% and print the measured RPM                                ║"
 sleep 0.01
 echo "║  sudo fancontrol min_temp 48      # Min temp threshold                                                             ║"
 sleep 0.01
