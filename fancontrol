@@ -66,8 +66,7 @@ DEFAULT_STEP_DOWN=1
 DEFAULT_TEMP_AVG=3
 DEFAULT_RPM_MARGIN=2
 DEFAULT_KICKSTART_RPM=200
-STALLED_SENTINEL=30000  # ectool reports 65534-ish when a fan is not turning
-
+STALLED_SENTINEL=30000
 FAN_POLL=$DEFAULT_FAN_POLL
 STEP_UP=$DEFAULT_STEP_UP
 STEP_DOWN=$DEFAULT_STEP_DOWN
@@ -118,7 +117,6 @@ set_rpm() {
     sudo ectool pwmsetfanrpm "$r" >/dev/null 2>&1
 }
 
-# Spin the fan up in short steps so it never stalls when leaving 0.
 spin_up_to_duty() {
     local target=$1 step
     for ((step=20; step<target; step+=20)); do
@@ -180,9 +178,11 @@ validate_config() {
     if [[ -z "$FAN_MAX_TEMP" || ! "$FAN_MAX_TEMP" =~ ^[0-9]+$ ]]; then
         FAN_MAX_TEMP=$DEFAULT_FAN_MAX_TEMP
     fi
+
     if [[ -z "$FAN_MIN_TEMP" || ! "$FAN_MIN_TEMP" =~ ^[0-9]+$ ]]; then
         FAN_MIN_TEMP=$DEFAULT_FAN_MIN_TEMP
     fi
+
     if (( FAN_MIN_TEMP >= FAN_MAX_TEMP )); then
         FAN_MIN_TEMP=$DEFAULT_FAN_MIN_TEMP
         FAN_MAX_TEMP=$DEFAULT_FAN_MAX_TEMP
@@ -191,45 +191,51 @@ validate_config() {
     if [[ -z "$STEP_UP" || ! "$STEP_UP" =~ ^[0-9]+$ ]]; then
         STEP_UP=$DEFAULT_STEP_UP
     fi
+
     if [[ -z "$STEP_DOWN" || ! "$STEP_DOWN" =~ ^[0-9]+$ ]]; then
         STEP_DOWN=$DEFAULT_STEP_DOWN
     fi
+
     if [[ -z "$FAN_POLL" || ! "$FAN_POLL" =~ ^[0-9]+$ ]]; then
         FAN_POLL=$DEFAULT_FAN_POLL
     fi
+
     if [[ -z "$TEMP_AVG" || ! "$TEMP_AVG" =~ ^[0-9]+$ ]]; then
         TEMP_AVG=$DEFAULT_TEMP_AVG
     fi
+
     (( TEMP_AVG < 1 )) && TEMP_AVG=1
     (( TEMP_AVG > 10 )) && TEMP_AVG=10
 
-    # RPM calibration keys
     if [[ -z "$FAN_PEAK_RPM" || ! "$FAN_PEAK_RPM" =~ ^[0-9]+$ ]]; then
         FAN_PEAK_RPM=0
     fi
+
     if [[ -z "$FAN_MAX_RPM" || ! "$FAN_MAX_RPM" =~ ^[0-9]+$ ]]; then
         FAN_MAX_RPM=0
     fi
+
     if [[ -z "$FAN_RPM_MARGIN" || ! "$FAN_RPM_MARGIN" =~ ^[0-9]+$ ]]; then
         FAN_RPM_MARGIN=$DEFAULT_RPM_MARGIN
     fi
+
     if (( FAN_RPM_MARGIN > 25 )); then
         FAN_RPM_MARGIN=25
     fi
+
     if [[ -z "$FAN_KICKSTART_RPM" || ! "$FAN_KICKSTART_RPM" =~ ^[0-9]+$ ]]; then
         FAN_KICKSTART_RPM=$DEFAULT_KICKSTART_RPM
     fi
+
     if (( FAN_KICKSTART_RPM > 2000 )); then
         FAN_KICKSTART_RPM=2000
     fi
 }
 
-# True once the fan has been calibrated (peak RPM is known).
 calibrated() {
     (( FAN_PEAK_RPM > 0 && FAN_MAX_RPM > 0 ))
 }
 
-# Percentage of the fan range -> target RPM.
 percent_to_rpm() {
     local pct=$1
     (( pct <= 0 )) && { echo 0; return; }
@@ -277,7 +283,7 @@ loop_pids() {
 
 cleanup() {
     echo "${YELLOW} $(now_ts) - Restoring automatic fan control...${RESET}" | tee -a "$LOG_FILE"
-    sudo ectool autofanctrl 1 2>/dev/null || sudo ectool autofanctrl 2>/dev/null
+    sudo ectool autofanctrl 2>/dev/null || sudo ectool autofanctrl 2>/dev/null
     flock -u 9 2>/dev/null
     echo "${RESET}"
     sudo rm -f "$RUN_FLAG" "$PID_FILE"
@@ -290,7 +296,7 @@ run_calibration() {
         margin=$DEFAULT_RPM_MARGIN
     fi
     (( margin < 0 )) && margin=0
-    (( margin > 25 )) && margin=25
+    (( margin > 10 )) && margin=10
 
     load_config
 
@@ -302,6 +308,7 @@ run_calibration() {
 
     echo "${YELLOW}${BOLD}Calibrating FanControl - the fan runs at 100% duty for about 10 seconds${RESET}" | tee -a "$LOG_FILE"
     sudo ectool autofanctrl >/dev/null 2>&1
+
     spin_up_to_duty 100
     sleep 3
     samples=$(sample_rpm 6 0.5)
@@ -310,7 +317,7 @@ run_calibration() {
     if (( peak <= 0 )); then
         echo "${RED}$(now_ts) - Fan did not spin at 100% duty, calibration aborted.${RESET}" | tee -a "$LOG_FILE"
         set_duty 0
-        sudo ectool autofanctrl 1 >/dev/null 2>&1
+        sudo ectool autofanctrl >/dev/null 2>&1
         return 1
     fi
 
@@ -355,10 +362,10 @@ calibrate() {
     if (( was_running )); then
         touch "$RUN_FLAG"
         "$0" __fancontrol_monitor__ >/dev/null 2>&1 &
-        echo "${YELLOW}FanControl is running ${RESET}"
+        echo "${YELLOW}FanControl resumed.${RESET}"
     else
         set_duty 0
-        sudo ectool autofanctrl 1 >/dev/null 2>&1
+        sudo ectool autofanctrl >/dev/null 2>&1
     fi
     return $rc
 }
@@ -410,8 +417,6 @@ test_speed() {
     fi
 }
 
-# Command a percentage of the fan range. $2 is the RPM the fan was last seen at,
-# used to decide whether it needs a low-RPM kick start before a target is set.
 apply_pct() {
     local pct=$1
     local current=${2:-0}
@@ -434,6 +439,7 @@ apply_pct() {
 run_loop() {
     wait_for_config
     load_config
+    sudo ectool autofanctrl >/dev/null 2>&1
 
     if ! calibrated; then
         echo "${YELLOW}$(now_ts) - FanControl is not calibrated yet, measuring the fan now...${RESET}" | tee -a "$LOG_FILE"
@@ -442,8 +448,6 @@ run_loop() {
         fi
     fi
 
-    # Rolling temperature window so a single CPU spike does not slam the fan to
-    # full speed and a single dip does not shut it off.
     declare -a TEMP_WINDOW=()
     for ((i=0; i<TEMP_AVG; i++)); do
         TEMP_WINDOW+=( "$(read_temp_raw)" )
@@ -593,8 +597,6 @@ start() {
     sudo rm -f "$RUN_FLAG"
     update_status 0
 
-    # Launch the control loop in its own process group so stop() can shut it
-    # down without taking the caller's shell with it.
     if command -v setsid >/dev/null 2>&1; then
         setsid nohup "$0" __fancontrol_monitor__ >/dev/null 2>&1 &
     else
