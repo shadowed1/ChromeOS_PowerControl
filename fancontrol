@@ -23,6 +23,8 @@ LOCK_FILE="/tmp/fancontrol.lock"
 timestamp=$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1)
 CONF_SOURCE="$INSTALL_DIR/fancontrol.conf"
 CONF_TARGET="/etc/init/fancontrol.conf"
+DPTF_STATE_FILE="$INSTALL_DIR/.fancontrol_dptf_fan"
+CLEANED=0
 
 if [ ! -f /usr/sbin/ectool ]; then
     echo "${RED}ectool not found. Exiting.${RESET}"
@@ -152,8 +154,119 @@ loop_pids() {
     pgrep -f "[f]ancontrol __fancontrol_monitor__" 2>/dev/null
 }
 
+# ---------------------------------------------------------------------------
+# DPTF / ACPI fan node takeover (the cause of the fan oscillation)
+# ---------------------------------------------------------------------------
+# ChromeOS ships an Intel DPTF fan node: ACPI device INTC1063:00, thermal
+# cooling device type "TFN1", driver "acpi-fan".  The kernel drives that node
+# into the very same EC fan that FanControl commands, using Intel's Dynamic
+# Power & Thermal Framework tables (/etc/dptf/<board>/dptf.dv).  Every time
+# the CPU temperature crosses one of the DPTF trip points the kernel snaps the
+# fan back to whatever duty its table computes - one poll later FanControl
+# writes its own duty, and the fan hunts between the two values.  That is the
+# audible oscillation: it shows up with fanduty (main) and with
+# pwmsetfanrpm (beta) alike, so it is not the control mode and not the poll
+# rate - there are two writers on one fan.
+#
+# While FanControl runs we unbind that fan node so we are the only writer.  On
+# stop we bind it back, restoring stock ChromeOS behaviour.  DPTF's CPU power
+# limits and the "Processor" cooling devices are left untouched.
+# ---------------------------------------------------------------------------
+fan_cdev_path() {
+    local c typ
+    for c in /sys/class/thermal/cooling_device*; do
+        typ=$(cat "$c/type" 2>/dev/null)
+        case "$typ" in
+            TFN*|*[Ff]an*) echo "$c"; return 0 ;;
+        esac
+    done
+    return 1
+}
+
+# prints "<acpi_device> <driver_name>" one line per fan node (fan + fan2)
+fan_node_list() {
+    local c typ devdir drvdir
+    for c in /sys/class/thermal/cooling_device*; do
+        typ=$(cat "$c/type" 2>/dev/null)
+        case "$typ" in
+            TFN*|*[Ff]an*) ;;
+            *) continue ;;
+        esac
+        devdir=$(readlink -f "$c/device" 2>/dev/null)
+        [[ -z "$devdir" || "$devdir" == "." ]] && continue
+        drvdir=$(readlink -f "$devdir/driver" 2>/dev/null)
+        [[ -z "$drvdir" || "$drvdir" == "." ]] && continue
+        echo "${devdir##*/} ${drvdir##*/}"
+    done
+}
+
+take_over_fan_node() {
+    local devname drvname count=0
+    if [[ -f "$DPTF_STATE_FILE" ]]; then
+        verify_fan_takeover
+        return 0
+    fi
+    while read -r devname drvname; do
+        [[ -z "$devname" || -z "$drvname" ]] && continue
+        if sudo bash -c "echo '$devname' > /sys/bus/platform/drivers/$drvname/unbind" 2>/dev/null; then
+            printf '%s %s\n' "$devname" "$drvname" >> "$DPTF_STATE_FILE"
+            count=$((count + 1))
+        fi
+    done < <(fan_node_list)
+    if (( count > 0 )); then
+        echo "${GREEN}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Took over the fan: disabled $count ChromeOS DPTF fan node(s) so nothing else writes to it${RESET}" | tee -a "$LOG_FILE"
+        return 0
+    fi
+    echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - No DPTF/ACPI fan node found, FanControl is already the only fan writer.${RESET}" | tee -a "$LOG_FILE"
+    return 1
+}
+
+# ChromeOS can re-bind the fan node (driver reload, resume from suspend, a
+# DPTF policy update).  Re-disable it whenever we find it bound again.
+verify_fan_takeover() {
+    local devname drvname
+    [[ -f "$DPTF_STATE_FILE" ]] || return 0
+    while read -r devname drvname; do
+        [[ -z "$devname" || -z "$drvname" ]] && continue
+        if [[ -e "/sys/bus/platform/drivers/$drvname/$devname" ]]; then
+            if sudo bash -c "echo '$devname' > /sys/bus/platform/drivers/$drvname/unbind" 2>/dev/null; then
+                echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - ChromeOS re-bound the DPTF fan node ($devname), disabling it again${RESET}" | tee -a "$LOG_FILE"
+            fi
+        fi
+    done < "$DPTF_STATE_FILE"
+}
+
+release_fan_node() {
+    local devname drvname
+    [[ -f "$DPTF_STATE_FILE" ]] || return 0
+    while read -r devname drvname; do
+        [[ -z "$devname" || -z "$drvname" ]] && continue
+        sudo bash -c "echo '$devname' > /sys/bus/platform/drivers/$drvname/bind" 2>/dev/null
+        echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - ChromeOS DPTF fan node ($devname) restored${RESET}" | tee -a "$LOG_FILE"
+    done < "$DPTF_STATE_FILE"
+    sudo rm -f "$DPTF_STATE_FILE"
+}
+
+# After a reboot the kernel binds the fan node again; drop the stale marker so
+# fancontrol status does not report a takeover that is no longer true.
+prune_stale_state() {
+    local devname drvname bound=0 total=0
+    [[ -f "$DPTF_STATE_FILE" ]] || return 0
+    while read -r devname drvname; do
+        [[ -z "$devname" || -z "$drvname" ]] && continue
+        total=$((total + 1))
+        [[ -e "/sys/bus/platform/drivers/$drvname/$devname" ]] && bound=$((bound + 1))
+    done < "$DPTF_STATE_FILE"
+    if (( total > 0 && bound == total )); then
+        sudo rm -f "$DPTF_STATE_FILE"
+    fi
+}
+
 cleanup() {
-    echo "${YELLOW} $(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Restoring automatic fan control..." | tee -a "$LOG_FILE"
+    (( CLEANED )) && return 0
+    CLEANED=1
+    echo "${YELLOW} $(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Restoring automatic fan control...${RESET}" | tee -a "$LOG_FILE"
+    release_fan_node
     sudo ectool autofanctrl 2>/dev/null
     flock -u 9 2>/dev/null
     echo "${RESET}"
@@ -163,6 +276,7 @@ cleanup() {
 
 run_loop() {
     wait_for_config
+    take_over_fan_node
     if read -r RAW_TEMP < "$ZONE_PATH"; then
         :
     else
@@ -197,6 +311,7 @@ run_loop() {
             if (( now - last_reload_time >= 7 )); then
                 load_config
                 last_reload_time=$now
+                verify_fan_takeover
                 
                 if [[ -f "$CONFIG_FILE" ]]; then
                     startup_enabled=0
@@ -267,15 +382,19 @@ run_loop() {
                 target_duty=$last_duty
             fi
 
+            # RPM read here reflects the duty applied on the PREVIOUS iteration,
+            # the fan needs about a second to settle.  If this number does not
+            # match the previous target, something else is driving the fan.
+            measured_rpm=$(sudo ectool pwmgetfanrpm 2>/dev/null | awk '{print $NF}')
             need_kickstart=0
             if (( target_duty > 0 && last_duty == 0 )); then
-                actual_rpm=$(sudo ectool pwmgetfanrpm all 2>/dev/null | awk '{print $NF}' | head -1)
+                actual_rpm=$measured_rpm
                 if [[ "$actual_rpm" =~ ^[0-9]+$ ]] && (( actual_rpm == 0 )); then
                     need_kickstart=1
                 fi
             fi
     
-            echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) CPU: ${TEMP_C}°C -> Fan: ${target_duty}%${RESET}" >> "$LOG_FILE"
+            echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) CPU: ${TEMP_C}°C -> Fan: ${target_duty}% (measured ${measured_rpm} RPM)${RESET}" >> "$LOG_FILE"
     
             if (( target_duty < MIN_FAN )); then
                 target_duty=$MIN_FAN
@@ -283,13 +402,13 @@ run_loop() {
                     
             if (( need_kickstart == 1 && target_duty > 0 )); then
                 for duty in 4 8; do
-                    echo "${YELLOW}printf '%(%Y-%m-%d %H:%M:%S)T\n' -1)Kickstarting: ${duty}% ${RESET}" >> "$LOG_FILE"
-                    sudo ectool fanduty "$duty" | grep -v "Fan duty cycle set for all fans." >> "$LOG_FILE"
+                    echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Kickstarting: ${duty}%${RESET}" >> "$LOG_FILE"
+                    sudo ectool fanduty "$duty" >/dev/null 2>&1
                     sleep 0.5
                 done
             fi
             
-            sudo ectool fanduty "$target_duty" | grep -v "Fan duty cycle set for all fans." >> "$LOG_FILE"    
+            sudo ectool fanduty "$target_duty" >/dev/null 2>&1
             prev_temp=$TEMP_C
             last_duty=$target_duty
             sleep "$FAN_POLL"
@@ -500,6 +619,9 @@ echo "║  sudo fancontrol step_up 20   # Fan step-up %                         
 echo "║  sudo fancontrol step_down 1  # Fan step-down %                                ║"
 echo "║  sudo fancontrol poll 2       # FanControl polling rate in seconds (1 to 10s)  ║"
 echo "║  sudo fancontrol startup      # Copy or Remove fancontrol.conf at: /etc/init/  ║"
+echo "║  sudo fancontrol dptf         # Show the ChromeOS DPTF fan node status         ║"
+echo "║  sudo fancontrol dptf disable # Stop ChromeOS from driving the fan             ║"
+echo "║  sudo fancontrol dptf enable  # Give the fan back to ChromeOS                  ║"
 echo "║                                                                                ║"
 echo "╚════════════════════════════════════════════════════════════════════════════════╝"
 echo "${RESET}"
@@ -516,6 +638,33 @@ case "$1" in
     poll | fan_poll)   set_fan_poll "$@" ;;
     step_up)   set_stepup "$@" ;;
     step_down) set_stepdown "$@" ;;
+    dptf)
+        prune_stale_state
+        if [[ "${2:-}" == "disable" ]]; then
+            take_over_fan_node
+        elif [[ "${2:-}" == "enable" ]]; then
+            release_fan_node
+        else
+            if [[ -f "$DPTF_STATE_FILE" ]]; then
+                echo "${GREEN}FanControl owns the fan - these ChromeOS DPTF fan nodes are disabled:${RESET}"
+                while read -r dn dv; do
+                    [[ -z "$dn" ]] && continue
+                    echo "  - $dn (driver $dv)"
+                done < "$DPTF_STATE_FILE"
+            else
+                nodes=$(fan_node_list)
+                if [[ -n "$nodes" ]]; then
+                    echo "${YELLOW}ChromeOS DPTF fan node(s) are active and compete with FanControl:${RESET}"
+                    while read -r dn dv; do
+                        echo "  - $dn (driver $dv)"
+                    done <<< "$nodes"
+                    echo "Run: sudo fancontrol dptf disable  (FanControl does this automatically on start)"
+                else
+                    echo "${GREEN}No DPTF/ACPI fan cooling device found - FanControl is the only fan writer.${RESET}"
+                fi
+            fi
+        fi
+        ;;
     startup)
         CONF_SOURCE="$INSTALL_DIR/fancontrol.conf"
         CONF_TARGET="/etc/init/fancontrol.conf"
@@ -542,6 +691,7 @@ case "$1" in
         fi
         echo $$ > "$PID_FILE"
         touch "$RUN_FLAG"
+        trap cleanup EXIT INT TERM
         FAN_COUNT=$(sudo ectool pwmgetnumfans | awk -F= '{print $2}' | sed -e 's/ //g')
             if [[ "$FAN_COUNT" =~ ^[0-9]+$ ]] && (( FAN_COUNT == 0 )); then
                 echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - No fans detected (FAN_COUNT=0). Stopping monitor.${RESET}" | tee -a "$LOG_FILE"
@@ -576,6 +726,19 @@ echo "  CPU temp: $(get_temp)°C"
 echo "  Fan Curve: $FAN_MIN_TEMP°C = ${MIN_FAN}% RPM -> $FAN_MAX_TEMP°C = ${MAX_FAN}% RPM"
 echo "  Polling rate: ${FAN_POLL}s"
 echo "  Step-up: $STEP_UP%, Step-down: $STEP_DOWN%"
+if [[ -f "$DPTF_STATE_FILE" ]]; then
+    prune_stale_state
+fi
+if [[ -f "$DPTF_STATE_FILE" ]]; then
+    echo "  Fan node takeover: ChromeOS DPTF fan node disabled (FanControl owns the fan)"
+else
+    cdev=$(fan_cdev_path)
+    if [[ -n "$cdev" ]]; then
+        echo "  Fan node takeover: NOT ACTIVE - ChromeOS DPTF fan node ($(cat $cdev/type 2>/dev/null)) also drives the fan"
+    else
+        echo "  Fan node takeover: no DPTF fan node on this machine"
+    fi
+fi
 echo "══════════════════════════════════════════════════════════"
 echo "${RESET}"
         ;;
