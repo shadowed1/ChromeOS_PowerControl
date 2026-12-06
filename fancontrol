@@ -165,7 +165,6 @@ fan_cdev_path() {
     return 1
 }
 
-# prints "<acpi_device> <driver_name>" one line per fan node (fan + fan2)
 fan_node_list() {
     local c typ devdir drvdir
     for c in /sys/class/thermal/cooling_device*; do
@@ -203,8 +202,6 @@ take_over_fan_node() {
     return 1
 }
 
-# ChromeOS can re-bind the fan node (driver reload, resume from suspend, a
-# DPTF policy update).  Re-disable it whenever we find it bound again.
 verify_fan_takeover() {
     local devname drvname
     [[ -f "$DPTF_STATE_FILE" ]] || return 0
@@ -229,8 +226,6 @@ release_fan_node() {
     sudo rm -f "$DPTF_STATE_FILE"
 }
 
-# After a reboot the kernel binds the fan node again; drop the stale marker so
-# fancontrol status does not report a takeover that is no longer true.
 prune_stale_state() {
     local devname drvname bound=0 total=0
     [[ -f "$DPTF_STATE_FILE" ]] || return 0
@@ -364,9 +359,6 @@ run_loop() {
                 target_duty=$last_duty
             fi
 
-            # RPM read here reflects the duty applied on the PREVIOUS iteration,
-            # the fan needs about a second to settle.  If this number does not
-            # match the previous target, something else is driving the fan.
             measured_rpm=$(sudo ectool pwmgetfanrpm 2>/dev/null | awk '{print $NF}')
             need_kickstart=0
             if (( target_duty > 0 && last_duty == 0 )); then
@@ -712,13 +704,13 @@ if [[ -f "$DPTF_STATE_FILE" ]]; then
     prune_stale_state
 fi
 if [[ -f "$DPTF_STATE_FILE" ]]; then
-    echo "  Fan node takeover: ChromeOS DPTF fan node disabled (FanControl owns the fan)"
+    echo "  Fan node status: ChromeOS DPTF fan node disabled"
 else
     cdev=$(fan_cdev_path)
     if [[ -n "$cdev" ]]; then
-        echo "  Fan node takeover: NOT ACTIVE - ChromeOS DPTF fan node ($(cat $cdev/type 2>/dev/null)) also drives the fan"
+        echo "  Fan node status: NOT ACTIVE - ChromeOS DPTF fan node ($(cat $cdev/type 2>/dev/null)) also drives the fan"
     else
-        echo "  Fan node takeover: no DPTF fan node on this machine"
+        echo "  Fan node status: no DPTF fan node on this machine"
     fi
 fi
 echo "══════════════════════════════════════════════════════════"
