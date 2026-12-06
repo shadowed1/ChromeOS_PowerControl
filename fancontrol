@@ -64,21 +64,9 @@ DEFAULT_FAN_POLL=4
 DEFAULT_STEP_UP=4
 DEFAULT_STEP_DOWN=1
 DEFAULT_TEMP_AVG=3
-
-# ---------------------------------------------------------------------------
-# Closed-loop fan control.
-#
-# fanduty opens a PWM channel and the EC never checks what the fan does with
-# it, so "30%" is a guess that drifts with temperature, dust and bearing
-# friction. pwmsetfanrpm tells the EC a target RPM and it trims the duty until
-# the tachometer agrees, which is why the fan stops hunting.
-#
-# Percentages are converted to RPM using the peak RPM this fan was measured to
-# reach at 100% duty (saved by: sudo fancontrol calibrate).
-# ---------------------------------------------------------------------------
-DEFAULT_RPM_MARGIN=2        # % below the measured peak, err on the safe side
-DEFAULT_KICKSTART_RPM=200   # low RPM nudge used to wake a stalled fan
-STALLED_SENTINEL=30000      # ectool reports 65534-ish when a fan is not turning
+DEFAULT_RPM_MARGIN=2
+DEFAULT_KICKSTART_RPM=200
+STALLED_SENTINEL=30000  # ectool reports 65534-ish when a fan is not turning
 
 FAN_POLL=$DEFAULT_FAN_POLL
 STEP_UP=$DEFAULT_STEP_UP
@@ -96,9 +84,6 @@ fan_count() {
     [[ "$c" =~ ^[0-9]+$ ]] && echo "$c" || echo 0
 }
 
-# Read the tachometer. ectool prints "Fan 0 RPM: 3101", and when a fan is not
-# turning it prints a stalled line carrying the duty value instead of an RPM,
-# so implausible numbers are read as 0.
 read_rpm() {
     local rpm
     rpm=$(sudo ectool pwmgetfanrpm all 2>/dev/null | awk '/RPM/ {gsub(/[^0-9]/,"",$NF); print $NF}' | head -1)
@@ -299,10 +284,6 @@ cleanup() {
     exit 0
 }
 
-# ---------------------------------------------------------------------------
-# Calibration: find this fan's real peak RPM in about 10 seconds.
-# The caller must already own the fan (autofanctrl off).
-# ---------------------------------------------------------------------------
 run_calibration() {
     local margin=${1:-$DEFAULT_RPM_MARGIN}
     if ! [[ "$margin" =~ ^[0-9]+$ ]]; then
@@ -320,9 +301,7 @@ run_calibration() {
     fi
 
     echo "${YELLOW}${BOLD}Calibrating FanControl - the fan runs at 100% duty for about 10 seconds${RESET}" | tee -a "$LOG_FILE"
-    sudo ectool autofanctrl 0 >/dev/null 2>&1
-
-    # Ramp to full duty, let it settle, then read the tachometer.
+    sudo ectool autofanctrl >/dev/null 2>&1
     spin_up_to_duty 100
     sleep 3
     samples=$(sample_rpm 6 0.5)
@@ -342,7 +321,7 @@ run_calibration() {
     save_config
     set_key FAN_CALIBRATED "\"$(now_ts)\""
 
-    echo "${GREEN}${BOLD}Calibration complete${RESET}${GREEN}"
+    echo "${YELLOW}${BOLD}Calibration complete${RESET}${YELLOW}"
     echo "  Fans detected:      $FANS"
     echo "  Peak RPM at 100%:   ${FAN_PEAK_RPM} RPM"
     echo "  100% target:        ${FAN_MAX_RPM} RPM (${margin}% safety margin)"
@@ -376,7 +355,7 @@ calibrate() {
     if (( was_running )); then
         touch "$RUN_FLAG"
         "$0" __fancontrol_monitor__ >/dev/null 2>&1 &
-        echo "${GREEN}FanControl resumed.${RESET}"
+        echo "${YELLOW}FanControl is running ${RESET}"
     else
         set_duty 0
         sudo ectool autofanctrl 1 >/dev/null 2>&1
@@ -407,7 +386,7 @@ test_speed() {
         done
     fi
 
-    sudo ectool autofanctrl 0 >/dev/null 2>&1
+    sudo ectool autofanctrl >/dev/null 2>&1
 
     target=$(percent_to_rpm "$pct")
     if (( target > 0 && read_rpm == 0 )); then
@@ -419,7 +398,7 @@ test_speed() {
 
     echo "${YELLOW}Test: ${pct}% of the fan range${RESET}"
     echo "  commanded: ${target} RPM"
-    echo "  measured:  ${GREEN}$(read_rpm) RPM${RESET}"
+    echo "  measured:  ${YELLOW}$(read_rpm) RPM${RESET}"
     echo ""
 
     if (( was_running )); then
@@ -427,7 +406,7 @@ test_speed() {
         "$0" __fancontrol_monitor__ >/dev/null 2>&1 &
     else
         set_rpm 0
-        sudo ectool autofanctrl 1 >/dev/null 2>&1
+        sudo ectool autofanctrl >/dev/null 2>&1
     fi
 }
 
@@ -455,10 +434,6 @@ apply_pct() {
 run_loop() {
     wait_for_config
     load_config
-
-    # ChromeOS' own thermal governor has to be off or it keeps fighting every
-    # RPM command FanControl writes.
-    sudo ectool autofanctrl 0 >/dev/null 2>&1
 
     if ! calibrated; then
         echo "${YELLOW}$(now_ts) - FanControl is not calibrated yet, measuring the fan now...${RESET}" | tee -a "$LOG_FILE"
@@ -642,9 +617,9 @@ start() {
 
     LOOP_PID=$(cat "$PID_FILE" 2>/dev/null || echo "$LOOP_PID")
     load_config
-    echo "${GREEN}$(now_ts) - FanControl started (PID $LOOP_PID) - logging to $LOG_FILE${RESET}"
+    echo "${YELLOW}$(now_ts) - FanControl started (PID $LOOP_PID) - logging to $LOG_FILE${RESET}"
     if calibrated; then
-        echo "${GREEN}  Driving the fan at up to ${FAN_MAX_RPM} RPM (measured peak ${FAN_PEAK_RPM} RPM)${RESET}"
+        echo "${YELLOW}  Driving the fan at up to ${FAN_MAX_RPM} RPM (measured peak ${FAN_PEAK_RPM} RPM)${RESET}"
     else
         echo "${YELLOW}  Calibrating the fan now, it will run at 100% duty for about 10 seconds...${RESET}"
     fi
@@ -691,7 +666,7 @@ stop() {
 
     sudo rm -f "$RUN_FLAG"
     update_status 0
-    sudo ectool autofanctrl 1 >/dev/null 2>&1 || sudo ectool autofanctrl >/dev/null 2>&1
+    sudo ectool autofanctrl >/dev/null 2>&1 || sudo ectool autofanctrl >/dev/null 2>&1
     echo "${RED}$(now_ts) - FanControl stopped, ChromeOS automatic fan control restored.${RESET}" | tee -a "$LOG_FILE"
     echo "${RESET}"
 }
@@ -858,10 +833,10 @@ show_status() {
     if [ -f "$RUN_FLAG" ]; then
         PID=$(cat "$PID_FILE")
         if ps -p "$PID" > /dev/null 2>&1; then
-            C=$GREEN
-            echo "${GREEN}"
+            C=$YELLOW
+            echo "${YELLOW}"
             echo "══════════════════════════════════════════════════════════"
-            echo "${GREEN}         FanControl Status: RUNNING (PID $PID)${RESET}"
+            echo "${YELLOW}         FanControl Status: RUNNING (PID $PID)${RESET}"
         else
             C=$RED
             echo "${RED}"
