@@ -622,8 +622,6 @@ if [[ -z "${FAN_RPM_MARGIN}" ]]; then FAN_RPM_MARGIN=2; fi
 if [[ -z "${FAN_KICKSTART_RPM}" ]]; then FAN_KICKSTART_RPM=200; fi
 if [[ -z "${FAN_PEAK_RPM}" ]]; then FAN_PEAK_RPM=0; fi
 if [[ -z "${FAN_MAX_RPM}" ]]; then FAN_MAX_RPM=0; fi
-if [[ -z "${FAN_PEAK_RPM}" ]]; then FAN_PEAK_RPM=0; fi
-if [[ -z "${FAN_MAX_RPM}" ]]; then FAN_MAX_RPM=0; fi
 if [[ -z "${FANCONTROL_STATUS}" ]]; then FANCONTROL_STATUS=0; fi
 if [[ -z "${GPUCONTROL_STATUS}" ]]; then GPUCONTROL_STATUS=0; fi
 if [[ -z "${BATTERY_DELAY}" ]]; then BATTERY_DELAY=13; fi
@@ -657,6 +655,11 @@ declare -A defaults=(
   [STEP_UP]=$STEP_UP
   [STEP_DOWN]=$STEP_DOWN
   [FAN_POLL]=$FAN_POLL
+  [TEMP_AVG]=$TEMP_AVG
+  [FAN_RPM_MARGIN]=$FAN_RPM_MARGIN
+  [FAN_KICKSTART_RPM]=$FAN_KICKSTART_RPM
+  [FAN_PEAK_RPM]=$FAN_PEAK_RPM
+  [FAN_MAX_RPM]=$FAN_MAX_RPM
   [FANCONTROLCONTROL_STATUS]=$FANCONTROL_STATUS
   [GPU_MAX_FREQ]=$GPU_MAX_FREQ
   [GPU_TYPE]=$GPU_TYPE
@@ -989,6 +992,8 @@ sleep 0.01
 echo "║  sudo fancontrol start            # Start FanControl                                                               ║"
 sleep 0.01
 echo "║  sudo fancontrol stop             # Stop FanControl                                                                ║"
+sleep 0.01
+echo "║  fancontrol version               # Show which FanControl build is installed                                       ║"
 sleep 0.01
 echo "║  sudo fancontrol calibrate        # Measure this fan's real RPM range (runs at install)                            ║"
 sleep 0.01
