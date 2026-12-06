@@ -317,6 +317,7 @@ start() {
     sudo chown 1000:1000 "$INSTALL_DIR/.thermals"
 
     # Set to -1
+    # Thanks to Days for finding fix for fighting powerd
     for i in 0 1 2 3 4; do
       sudo ectool thermalset "$i" -1 -1 -1 -1 -1
     done
