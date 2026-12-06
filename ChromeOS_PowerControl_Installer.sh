@@ -367,7 +367,7 @@ for file in "${files[@]}"; do
     dest="$INSTALL_DIR/$file"
 
     echo "${BLUE}Downloading $file to $dest...${RESET}"
-    if sudo curl -fsSL "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/$file" -o "$dest"; then
+    if sudo curl -fsSL "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/$file" -o "$dest"; then
         if grep -q "@INSTALL_DIR@" "$dest"; then
             sed -i "s|@INSTALL_DIR@|$INSTALL_DIR|g" "$dest"
         fi
@@ -390,7 +390,7 @@ if [ -d "/home/chronos/user/MyFiles/Downloads" ]; then
         CONFIG_DIR="/usr/local/bin/.ChromeOS_PowerControl_Config"
         sudo mkdir -p "$CONFIG_DIR"
         sudo chown -R 1000:1000 "$CONFIG_DIR"
-        sudo curl -fsSL https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/gui.py -o /bin/powercontrol-gui 2>/dev/null
+        sudo curl -fsSL https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/gui.py -o /bin/powercontrol-gui 2>/dev/null
         sudo chmod +x /bin/powercontrol-gui 2>/dev/null
         alias powercontrol-gui='sudo -E powercontrol-gui' 
         sudo mkdir -p /usr/share/applications/ /usr/share/icons/hicolor/48x48/apps/
@@ -406,11 +406,11 @@ Terminal=true
 Categories=Utility;System; 
 StartupNotify=true
 EOF
-    sudo curl -Ls https://github.com/shadowed1/ChromeOS_PowerControl/blob/main/icons/powercontrol_200p.png?raw=true -o /usr/share/icons/hicolor/48x48/apps/powercontrol.png 2>/dev/null
+    sudo curl -Ls https://github.com/shadowed1/ChromeOS_PowerControl/blob/beta/icons/powercontrol_200p.png?raw=true -o /usr/share/icons/hicolor/48x48/apps/powercontrol.png 2>/dev/null
 fi
 
 NEW_CONFIG_PATH="$CONFIG_DIR/config"
-CONFIG_URL="https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/config.sh"
+CONFIG_URL="https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/config.sh"
 if [ -f "/home/chronos/user/.bashrc" ]; then
     BASHRC="/home/chronos/user/.bashrc"
 else
@@ -424,7 +424,7 @@ fi
 
 if [[ -n "$CHARD_ROOT" ]]; then
     echo "${GREEN}Downloading powercontrol-gui to: $CHARD_ROOT ${RESET}"
-    sudo -E curl -fsSL "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/main/gui.py" -o "$CHARD_ROOT/bin/powercontrol-gui" 2>/dev/null
+    sudo -E curl -fsSL "https://raw.githubusercontent.com/shadowed1/ChromeOS_PowerControl/beta/gui.py" -o "$CHARD_ROOT/bin/powercontrol-gui" 2>/dev/null
     sudo chmod +x "$CHARD_ROOT/bin/powercontrol-gui" 2>/dev/null
     sudo mkdir -p "$CHARD_ROOT/usr/share/applications/" "$CHARD_ROOT/usr/share/icons/hicolor/48x48/apps/"
         cat <<'EOF' | sudo tee "$CHARD_ROOT/usr/share/applications/powercontrol-gui.desktop" > /dev/null
@@ -439,7 +439,7 @@ Terminal=false
 Categories=Utility;System;
 StartupNotify=true
 EOF
-    sudo curl -Ls https://github.com/shadowed1/ChromeOS_PowerControl/blob/main/icons/powercontrol_200p.png?raw=true -o "$CHARD_ROOT/usr/share/icons/hicolor/48x48/apps/powercontrol.png"
+    sudo curl -Ls https://github.com/shadowed1/ChromeOS_PowerControl/blob/beta/icons/powercontrol_200p.png?raw=true -o "$CHARD_ROOT/usr/share/icons/hicolor/48x48/apps/powercontrol.png"
 fi
 
 sudo cp $INSTALL_DIR/config.sh $INSTALL_DIR/config.sh.bak 2>/dev/null
