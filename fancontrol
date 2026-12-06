@@ -307,6 +307,20 @@ start() {
         exit 1
     fi
 
+    sudo ectool thermalget | awk '
+    $1 ~ /^[0-9]+$/ && NF >= 7 {
+        print $1, $2, $3, $4, $5, $6
+    }
+' | sudo tee "$INSTALL_DIR/.thermals" > /dev/null
+
+    sudo chmod 600 "$INSTALL_DIR/.thermals"
+    sudo chown 1000:1000 "$INSTALL_DIR/.thermals"
+
+    # Set to -1
+    for i in 0 1 2 3 4; do
+      sudo ectool thermalset "$i" -1 -1 -1 -1 -1
+    done
+
     if pgrep -f "[f]ancontrol __fancontrol_monitor__" >/dev/null; then
         echo ""
         echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - FanControl already running.${RESET}" | tee -a "$LOG_FILE"
@@ -355,6 +369,13 @@ stop() {
     echo "${YELLOW}"
     sudo ectool autofanctrl
     echo "${RESET}"
+    if [ ! -f "$INSTALL_DIR/.thermals" ]; then
+    echo "${RED}ERROR: No saved thermal settings found! ${RESET}"
+else
+    while read -r sensor warn high halt fan_off fan_max; do
+        sudo ectool thermalset "$sensor" "$warn" "$high" "$halt" "$fan_off" "$fan_max"
+    done < "$INSTALL_DIR/.thermals"
+fi
 }
 
 
