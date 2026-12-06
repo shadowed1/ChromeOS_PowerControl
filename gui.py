@@ -527,15 +527,14 @@ _TOOLTIPS = {
 
     "GPU_MAX_FREQ":  "Maximum GPU clock frequency allowed. Lowering this reduces GPU heat and power draw.",
 
-    "MIN_FAN":       "Minimum fan speed when temperature is below the fan threshold. 0 = Zero RPM.",
-    "MAX_FAN":       "Maximum fan speed the controller will target at peak temperatures.",
+    "MIN_FAN":       "Minimum fan speed when temperature is below the fan threshold. 0 = fan off. Percentages are of the fan's calibrated peak RPM.",
+    "MAX_FAN":       "Maximum fan speed the controller will target at peak temperatures, as a percentage of the fan's calibrated peak RPM.",
     "FAN_MIN_TEMP":  "Temperature below which the fan stays at its minimum speed.",
     "FAN_MAX_TEMP":  "Temperature at which the fan reaches its maximum speed.",
     "STEP_UP":       "How many % points the fan speed increases each poll when heating up.",
     "STEP_DOWN":     "How many % points the fan speed decreases each poll when cooling down.",
     "FAN_POLL":      "How often FanControl polls temperature and adjusts fan speed (seconds).",
     "TEMP_AVG":      "How many temperature readings FanControl averages before acting. Higher is smoother and less likely to hunt.",
-    "FAN_TOP_MODE":  "0 = above the fan's closed-loop RPM ceiling FanControl uses raw duty cycle for maximum airflow. 1 = stay closed loop (clamped to the ceiling).",
 
     "CHARGE_MAX":    "Maximum battery charge level. Keeping this below 100% reduces long-term battery wear.",
 
