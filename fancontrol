@@ -342,17 +342,17 @@ run_calibration() {
     save_config
     set_key FAN_CALIBRATED "\"$(now_ts)\""
 
-    echo "${GREEN}${BOLD}Calibration complete${RESET}"
+    echo "${GREEN}${BOLD}Calibration complete${RESET}${GREEN}"
     echo "  Fans detected:      $FANS"
     echo "  Peak RPM at 100%:   ${FAN_PEAK_RPM} RPM"
     echo "  100% target:        ${FAN_MAX_RPM} RPM (${margin}% safety margin)"
     echo "  Samples:            ${samples} RPM"
     echo ""
     echo "$(now_ts) - Calibration complete: peak ${FAN_PEAK_RPM} RPM, 100% target ${FAN_MAX_RPM} RPM (${margin}% margin)" | tee -a "$LOG_FILE"
+    echo "${RESET}"
     return 0
 }
 
-# CLI entry point: pause a running controller, calibrate, restore state.
 calibrate() {
     local margin=${2:-$DEFAULT_RPM_MARGIN}
     if ! [[ "$margin" =~ ^[0-9]+$ ]]; then
@@ -383,8 +383,6 @@ calibrate() {
     fi
     return $rc
 }
-
-# Manual spot check: drive the fan at a percentage and print what it did.
 test_speed() {
     local pct=${2:-50}
     if ! [[ "$pct" =~ ^[0-9]+$ ]]; then
