@@ -154,24 +154,6 @@ loop_pids() {
     pgrep -f "[f]ancontrol __fancontrol_monitor__" 2>/dev/null
 }
 
-# ---------------------------------------------------------------------------
-# DPTF / ACPI fan node takeover (the cause of the fan oscillation)
-# ---------------------------------------------------------------------------
-# ChromeOS ships an Intel DPTF fan node: ACPI device INTC1063:00, thermal
-# cooling device type "TFN1", driver "acpi-fan".  The kernel drives that node
-# into the very same EC fan that FanControl commands, using Intel's Dynamic
-# Power & Thermal Framework tables (/etc/dptf/<board>/dptf.dv).  Every time
-# the CPU temperature crosses one of the DPTF trip points the kernel snaps the
-# fan back to whatever duty its table computes - one poll later FanControl
-# writes its own duty, and the fan hunts between the two values.  That is the
-# audible oscillation: it shows up with fanduty (main) and with
-# pwmsetfanrpm (beta) alike, so it is not the control mode and not the poll
-# rate - there are two writers on one fan.
-#
-# While FanControl runs we unbind that fan node so we are the only writer.  On
-# stop we bind it back, restoring stock ChromeOS behaviour.  DPTF's CPU power
-# limits and the "Processor" cooling devices are left untouched.
-# ---------------------------------------------------------------------------
 fan_cdev_path() {
     local c typ
     for c in /sys/class/thermal/cooling_device*; do
