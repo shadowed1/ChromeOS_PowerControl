@@ -428,6 +428,7 @@ monitor_idle_activity() {
     
     refresh_tail() {
         if [[ -n "$tail_pid" ]] && kill -0 "$tail_pid" 2>/dev/null; then
+            pkill -P "$tail_pid" 2>/dev/null
             kill "$tail_pid" 2>/dev/null
             wait "$tail_pid" 2>/dev/null
         fi
@@ -439,6 +440,7 @@ monitor_idle_activity() {
             printf '%s\n' "$line"
         done
     )
+    tail_pid=$!
     }
 
     post_suspend_reset() {
@@ -482,30 +484,13 @@ monitor_idle_activity() {
         fi
     }
 
-
-
     refresh_tail
-
     load_config
     last_reload_time=$EPOCHSECONDS
     last_ts=$EPOCHSECONDS
 
     while true; do
-    IFS= read -r -t 5 line <&3
-    read_status=$?
-
-    if (( read_status != 0 )); then
-        if (( read_status > 128 )); then
-            line=""
-        else
-            refresh_tail
-            sleep 0.2
-            continue
-        fi
-    fi
-
     now=$EPOCHSECONDS
-    
         if (( now - last_reload_time >= 5 )); then
             load_config
             last_reload_time=$now
@@ -532,6 +517,19 @@ monitor_idle_activity() {
                 if [ -f "$LOG_FILE" ] && [ "$(stat -c%s "$LOG_FILE")" -gt 1048576 ]; then
                     echo "${MAGENTA}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Truncated log file (exceeded 1MB) ${RESET}" | tee -a "$LOG_FILE"
                 fi
+            fi
+        fi
+
+        IFS= read -r -t 5 line <&3
+        read_status=$?
+
+        if (( read_status != 0 )); then
+            if (( read_status > 128 )); then
+                line=""
+            else
+                refresh_tail
+                sleep 0.2
+                continue
             fi
         fi
     
