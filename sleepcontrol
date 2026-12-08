@@ -211,22 +211,14 @@ load_config() {
 }
 
 
-# ---------------------------------------------------------------------------
-# Live config reload (mirrors fancontrol): the monitor loop calls
-# reload_running_config() on every tick, so settings the user changes while it
-# is running are picked up without a stop/start.  A cheap stat signature means
-# the file is only re-parsed when it actually changed; a force interval covers
-# same-second edits that leave size+mtime identical.
-# ---------------------------------------------------------------------------
 CONFIG_RELOAD_INTERVAL=2
 CONFIG_FORCE_RELOAD_INTERVAL=60
 CONFIG_SIGNATURE=""
 CONFIG_RELOAD_LAST=0
+BOOT_CONF_CHECK_LAST=0
+BOOT_CONF_CHECK_INTERVAL=30
 
 resolve_config_file() {
-    # Downloads is an encrypted mount that can come and go; if the path the
-    # daemon started with has vanished but the user's config is visible again,
-    # re-point at it so reload keeps working.
     local downloads_config="/home/chronos/user/MyFiles/Downloads/.ChromeOS_PowerControl_Config/config"
     if [[ ! -f "$CONFIG_FILE" && -f "$downloads_config" ]]; then
         CONFIG_FILE="$downloads_config"
@@ -241,21 +233,68 @@ config_signature() {
     fi
 }
 
-apply_startup_hook() {
-    local startup_enabled=0 k v
-    if [[ -f "$CONFIG_FILE" ]]; then
-        while IFS='=' read -r k v; do
-            [[ "$k" == STARTUP_SLEEPCONTROL ]] && { [[ "$v" == 1 ]] && startup_enabled=1; break; }
-        done < "$CONFIG_FILE"
+read_startup_flag() {
+    local line value
+    resolve_config_file
+
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        printf ''
+        return 1
     fi
 
-    if (( startup_enabled )); then
-        if [[ ! -f $CONF_TARGET ]]; then
-            sudo cp "$CONF_SOURCE" "$CONF_TARGET" 2>/dev/null
-            printf '%s%(%F %T)T - SleepControl Startup enabled%s\n' "$BLUE" -1 "$RESET" >> "$LOG_FILE"
+    line=$(grep -i '^[[:space:]]*STARTUP_SLEEPCONTROL[[:space:]]*=' "$CONFIG_FILE" 2>/dev/null | tail -n 1)
+    if [[ -z "$line" ]]; then
+        printf ''
+        return 1
+    fi
+
+    value=${line#*=}
+    value=${value//[$'\r\n\t ']/}
+    if [[ "$value" == 1 ]]; then printf '1'; else printf '0'; fi
+}
+
+build_boot_conf() {
+    printf 'start on started system-services\nstop on runlevel [06]\nscript\n    sleep 20\n    exec nohup %s __sleepcontrol_monitor__ >> %s 2>&1 &\nend script\n' "$SELF" "$LOG_FILE"
+}
+
+set_startup_flag() {
+    local value="$1"
+    resolve_config_file
+    [[ -f "$CONFIG_FILE" ]] || return 1
+    if grep -qi '^[[:space:]]*STARTUP_SLEEPCONTROL=' "$CONFIG_FILE" 2>/dev/null; then
+        sed -i "s/^[[:space:]]*STARTUP_SLEEPCONTROL=.*/STARTUP_SLEEPCONTROL=$value/" "$CONFIG_FILE" 2>/dev/null
+    else
+        echo "STARTUP_SLEEPCONTROL=$value" >> "$CONFIG_FILE" 2>/dev/null
+    fi
+}
+
+install_boot_conf() {
+    if [[ -f "$CONF_SOURCE" ]] && grep -q '__sleepcontrol_monitor__' "$CONF_SOURCE" 2>/dev/null; then
+        sudo cp "$CONF_SOURCE" "$CONF_TARGET" 2>/dev/null
+    else
+        build_boot_conf | sudo tee "$CONF_TARGET" >/dev/null 2>/dev/null
+    fi
+    [[ -f "$CONF_TARGET" ]] && grep -q '__sleepcontrol_monitor__' "$CONF_TARGET" 2>/dev/null
+}
+
+apply_startup_hook() {
+    local flag
+    flag=$(read_startup_flag)
+
+    if [[ -z "$flag" ]]; then
+        return 0
+    fi
+
+    if [[ "$flag" == 1 ]]; then
+        if [[ ! -f "$CONF_TARGET" ]] || ! grep -q '__sleepcontrol_monitor__' "$CONF_TARGET" 2>/dev/null; then
+            if install_boot_conf; then
+                printf '%s%(%F %T)T - SleepControl Startup enabled%s\n' "$BLUE" -1 "$RESET" >> "$LOG_FILE"
+            else
+                printf '%s%(%F %T)T - SleepControl Startup install FAILED: could not write %s%s\n' "$RED" -1 "$CONF_TARGET" "$RESET" >> "$LOG_FILE"
+            fi
         fi
     else
-        if [[ -f $CONF_TARGET ]]; then
+        if [[ -f "$CONF_TARGET" ]]; then
             sudo rm -f "$CONF_TARGET" 2>/dev/null
             printf '%s%(%F %T)T - SleepControl Startup disabled%s\n' "$RED" -1 "$RESET" >> "$LOG_FILE"
         fi
@@ -294,7 +333,13 @@ reload_running_config() {
         changed=2
     fi
 
-    (( changed )) || return 0
+    (( changed )) || {
+        if (( now - BOOT_CONF_CHECK_LAST >= BOOT_CONF_CHECK_INTERVAL )); then
+            BOOT_CONF_CHECK_LAST=$now
+            apply_startup_hook
+        fi
+        return 0
+    }
 
     CONFIG_SIGNATURE="$sig"
     CONFIG_RELOAD_LAST=$now
@@ -345,8 +390,6 @@ validate_config() {
         LIDSLEEP_POWER=$DEFAULT_LIDSLEEP_POWER
     fi
 
-    # Keep dim <= display-off <= sleep so a hand-edited config can never make
-    # a stage unreachable.
     if (( BATTERY_BACKLIGHT > BATTERY_DELAY )); then BATTERY_BACKLIGHT=$BATTERY_DELAY; fi
     if (( BATTERY_DIM_DELAY > BATTERY_BACKLIGHT )); then BATTERY_DIM_DELAY=$BATTERY_BACKLIGHT; fi
     if (( POWER_BACKLIGHT > POWER_DELAY )); then POWER_BACKLIGHT=$POWER_DELAY; fi
@@ -492,6 +535,7 @@ monitor_idle_activity() {
     update_status 1
     wait_for_config
     load_config
+    apply_startup_hook
     saved_display_brightness=$(get_saved_brightness) 2>/dev/null
     recalc_timers
     CONFIG_SIGNATURE=$(config_signature)
@@ -606,8 +650,6 @@ monitor_idle_activity() {
     last_ts=$EPOCHSECONDS
 
     while true; do
-    # Reload happens before anything else, so every path through the loop
-    # (including the continue branches) sees current settings.
     reload_running_config
 
     IFS= read -r -t 1 line <&3
@@ -624,9 +666,6 @@ monitor_idle_activity() {
     fi
 
     now=$EPOCHSECONDS
-
-    # The simulated-activity child re-reads FAKE_ACTIVITY_INTERVAL from the
-    # config on every cycle, so live changes take effect without a restart.
     
         if [[ "$STATUS" == "Discharging" ]]; then
             AUDIO_DETECTION_ENABLED=$AUDIO_DETECTION_BATTERY
@@ -998,6 +1037,7 @@ case "$1" in
         fi
 
         stop_monitoring >/dev/null 2>&1
+        apply_startup_hook
 
         setsid "$0" __sleepcontrol_monitor__ >> "$LOG_FILE" 2>&1 &
         echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - SleepControl Started. Output is logged to $LOG_FILE${RESET}" | tee -a "$LOG_FILE"
@@ -1128,16 +1168,22 @@ case "$1" in
 
         read -p "Do you want SleepControl to startup automatically? (y/n): " choice
         if [[ "$choice" =~ ^[Yy]$ ]]; then
-            if [ -f "$CONF_SOURCE" ]; then
+            if [[ -f "$CONF_SOURCE" ]]; then
                 echo "Copying sleepcontrol.conf to /etc/init/..."
                 sudo cp "$CONF_SOURCE" "$CONF_TARGET"
-                echo "${BLUE}sleepcontrol.conf copied.${RESET}"
             else
-                echo "${RED}sleepcontrol.conf not found at $CONF_SOURCE${RESET}"
+                echo "${RED}sleepcontrol.conf not found at $CONF_SOURCE - generating the boot job from the running script.${RESET}"
             fi
+            if install_boot_conf; then
+                echo "${BLUE}sleepcontrol.conf installed at $CONF_TARGET.${RESET}"
+            else
+                echo "${RED}Could not write $CONF_TARGET (rootfs locked? run: sudo sh -c 'echo test > /etc/init/test.conf')${RESET}"
+            fi
+            set_startup_flag 1
         else
             echo "SleepControl will not startup automatically."
-            sudo rm -f /etc/init/sleepcontrol.conf >/dev/null 2>&1
+            sudo rm -f "$CONF_TARGET" >/dev/null 2>&1
+            set_startup_flag 0
         fi
         ;;
         status|"")
@@ -1152,7 +1198,7 @@ echo ""
             else
 echo "${RED}"
 echo "═════════════════════════════════════════════════════════════════════════════════════════════════════"
-echo " SleepControl Status: RUN FLAG PRESENT, but process not yet running (120s delay on boot)"
+echo " SleepControl Status: RUN FLAG PRESENT, but process not yet running (20s delay on boot)"
 echo ""
 
             fi
