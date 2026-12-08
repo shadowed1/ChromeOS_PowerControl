@@ -1,5 +1,6 @@
 #!/bin/bash
 # deep_suspend_battery.sh
+# based on /usr/bin/suspend_stress_test
 . "/usr/share/misc/shflags"
 LOG_FILE="/var/log/sleepcontrol.log"
 RED=$'\033[31m'
