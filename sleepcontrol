@@ -9,6 +9,14 @@ BOLD=$'\033[1m'
 RESET=$'\033[0m'
 
 INSTALL_DIR="@INSTALL_DIR@"
+if [[ "$INSTALL_DIR" == "@INSTALL_DIR@" || -z "$INSTALL_DIR" ]]; then
+    if [[ -d "/usr/local/bin/ChromeOS_PowerControl" ]]; then
+        INSTALL_DIR="/usr/local/bin/ChromeOS_PowerControl"
+    else
+        INSTALL_DIR="/tmp/sleepcontrol_state"
+    fi
+fi
+mkdir -p "$INSTALL_DIR" 2>/dev/null || INSTALL_DIR="/tmp"
 if [ -d "/home/chronos/user/MyFiles/Downloads" ]; then
     CONFIG_FILE="/home/chronos/user/MyFiles/Downloads/.ChromeOS_PowerControl_Config/config"
 else
@@ -202,6 +210,104 @@ load_config() {
     recalc_timers
 }
 
+
+# ---------------------------------------------------------------------------
+# Live config reload (mirrors fancontrol): the monitor loop calls
+# reload_running_config() on every tick, so settings the user changes while it
+# is running are picked up without a stop/start.  A cheap stat signature means
+# the file is only re-parsed when it actually changed; a force interval covers
+# same-second edits that leave size+mtime identical.
+# ---------------------------------------------------------------------------
+CONFIG_RELOAD_INTERVAL=2
+CONFIG_FORCE_RELOAD_INTERVAL=60
+CONFIG_SIGNATURE=""
+CONFIG_RELOAD_LAST=0
+
+resolve_config_file() {
+    # Downloads is an encrypted mount that can come and go; if the path the
+    # daemon started with has vanished but the user's config is visible again,
+    # re-point at it so reload keeps working.
+    local downloads_config="/home/chronos/user/MyFiles/Downloads/.ChromeOS_PowerControl_Config/config"
+    if [[ ! -f "$CONFIG_FILE" && -f "$downloads_config" ]]; then
+        CONFIG_FILE="$downloads_config"
+    fi
+}
+
+config_signature() {
+    if [[ -f "$CONFIG_FILE" ]]; then
+        stat -c '%i:%s:%Y' "$CONFIG_FILE" 2>/dev/null
+    else
+        printf 'missing'
+    fi
+}
+
+apply_startup_hook() {
+    local startup_enabled=0 k v
+    if [[ -f "$CONFIG_FILE" ]]; then
+        while IFS='=' read -r k v; do
+            [[ "$k" == STARTUP_SLEEPCONTROL ]] && { [[ "$v" == 1 ]] && startup_enabled=1; break; }
+        done < "$CONFIG_FILE"
+    fi
+
+    if (( startup_enabled )); then
+        if [[ ! -f $CONF_TARGET ]]; then
+            sudo cp "$CONF_SOURCE" "$CONF_TARGET" 2>/dev/null
+            printf '%s%(%F %T)T - SleepControl Startup enabled%s\n' "$BLUE" -1 "$RESET" >> "$LOG_FILE"
+        fi
+    else
+        if [[ -f $CONF_TARGET ]]; then
+            sudo rm -f "$CONF_TARGET" 2>/dev/null
+            printf '%s%(%F %T)T - SleepControl Startup disabled%s\n' "$RED" -1 "$RESET" >> "$LOG_FILE"
+        fi
+    fi
+}
+
+truncate_log() {
+    if [[ -f "$LOG_FILE" ]] && [[ "$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 1048576 ]]; then
+        echo "${MAGENTA}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Truncated log file (exceeded 1MB) ${RESET}" | tee -a "$LOG_FILE"
+    fi
+}
+
+fake_activity_interval() {
+    local v=""
+    if [[ -f "$CONFIG_FILE" ]]; then
+        v=$(grep -m1 '^FAKE_ACTIVITY_INTERVAL=' "$CONFIG_FILE" 2>/dev/null | cut -d'=' -f2)
+    fi
+    v=${v//[$'\r\n\t ']/}
+    if [[ "$v" =~ ^[0-9]+$ ]] && (( v > 0 )); then
+        printf '%s' "$v"
+    else
+        printf '%s' "$FAKE_ACTIVITY_INTERVAL"
+    fi
+}
+
+reload_running_config() {
+    local now sig changed=0
+    now=$EPOCHSECONDS
+
+    resolve_config_file
+    sig=$(config_signature)
+
+    if [[ "$sig" != "$CONFIG_SIGNATURE" ]]; then
+        changed=1
+    elif (( now - CONFIG_RELOAD_LAST >= CONFIG_FORCE_RELOAD_INTERVAL )); then
+        changed=2
+    fi
+
+    (( changed )) || return 0
+
+    CONFIG_SIGNATURE="$sig"
+    CONFIG_RELOAD_LAST=$now
+
+    load_config
+    apply_startup_hook
+    truncate_log
+
+    if (( changed == 1 )); then
+        echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Settings reloaded: ${RESET}${CYAN}Dim ${BOLD}${dim_delay}s${RESET}${CYAN} -> ${RESET}${GREEN}Display off ${BOLD}${backlight_delay}s${RESET}${CYAN} -> ${RESET}${MAGENTA}Sleep ${BOLD}${suspend_delay}s${RESET}${BLUE} (${STATUS})${RESET}" >> "$LOG_FILE"
+    fi
+}
+
 last_reload_time=$EPOCHSECONDS
 last_ts=$EPOCHSECONDS
 
@@ -238,6 +344,13 @@ validate_config() {
     if [[ -z "$LIDSLEEP_POWER" || ! "$LIDSLEEP_POWER" =~ ^[01]$ ]]; then
         LIDSLEEP_POWER=$DEFAULT_LIDSLEEP_POWER
     fi
+
+    # Keep dim <= display-off <= sleep so a hand-edited config can never make
+    # a stage unreachable.
+    if (( BATTERY_BACKLIGHT > BATTERY_DELAY )); then BATTERY_BACKLIGHT=$BATTERY_DELAY; fi
+    if (( BATTERY_DIM_DELAY > BATTERY_BACKLIGHT )); then BATTERY_DIM_DELAY=$BATTERY_BACKLIGHT; fi
+    if (( POWER_BACKLIGHT > POWER_DELAY )); then POWER_BACKLIGHT=$POWER_DELAY; fi
+    if (( POWER_DIM_DELAY > POWER_BACKLIGHT )); then POWER_DIM_DELAY=$POWER_BACKLIGHT; fi
 
 
     #if [[ -z "$SUSPEND_MODE" || ( "$SUSPEND_MODE" != "freeze" && "$SUSPEND_MODE" != "deep" ) ]]; then
@@ -381,6 +494,8 @@ monitor_idle_activity() {
     load_config
     saved_display_brightness=$(get_saved_brightness) 2>/dev/null
     recalc_timers
+    CONFIG_SIGNATURE=$(config_signature)
+    CONFIG_RELOAD_LAST=$EPOCHSECONDS
     last_reload_time=$EPOCHSECONDS
     last_ts=$EPOCHSECONDS
     local last_log_ts=0
@@ -456,7 +571,7 @@ monitor_idle_activity() {
             
             (
                 while [ -f "$RUN_FLAG" ]; do
-                    sleep "$FAKE_ACTIVITY_INTERVAL"
+                    sleep "$(fake_activity_interval)"
                     send_fake_activity
                 done
             ) &
@@ -491,7 +606,11 @@ monitor_idle_activity() {
     last_ts=$EPOCHSECONDS
 
     while true; do
-    IFS= read -r -t 5 line <&3
+    # Reload happens before anything else, so every path through the loop
+    # (including the continue branches) sees current settings.
+    reload_running_config
+
+    IFS= read -r -t 1 line <&3
     read_status=$?
 
     if (( read_status != 0 )); then
@@ -505,35 +624,9 @@ monitor_idle_activity() {
     fi
 
     now=$EPOCHSECONDS
-    
-        if (( now - last_reload_time >= 5 )); then
-            load_config
-            last_reload_time=$now
-            if [[ -f "$CONFIG_FILE" ]]; then
-                startup_enabled=0
-                if [[ -f "$CONFIG_FILE" ]]; then
-                    while IFS='=' read -r k v; do
-                        [[ $k == STARTUP_SLEEPCONTROL ]] && { [[ $v == 1 ]] && startup_enabled=1; break; }
-                    done < "$CONFIG_FILE"
-                fi
-                
-                if (( startup_enabled )); then
-                    if [[ ! -f $CONF_TARGET ]]; then
-                        sudo cp "$CONF_SOURCE" "$CONF_TARGET" 2>/dev/null
-                        printf '%s%(%F %T)T - SleepControl Startup enabled%s\n' "$BLUE" -1 "$RESET" >> "$LOG_FILE"
-                    fi
-                else
-                    if [[ -f $CONF_TARGET ]]; then
-                        sudo rm -f "$CONF_TARGET" 2>/dev/null
-                        printf '%s%(%F %T)T - SleepControl Startup disabled%s\n' "$RED" -1 "$RESET" >> "$LOG_FILE"
-                    fi
-                fi
 
-                if [ -f "$LOG_FILE" ] && [ "$(stat -c%s "$LOG_FILE")" -gt 1048576 ]; then
-                    echo "${MAGENTA}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Truncated log file (exceeded 1MB) ${RESET}" | tee -a "$LOG_FILE"
-                fi
-            fi
-        fi
+    # The simulated-activity child re-reads FAKE_ACTIVITY_INTERVAL from the
+    # config on every cycle, so live changes take effect without a restart.
     
         if [[ "$STATUS" == "Discharging" ]]; then
             AUDIO_DETECTION_ENABLED=$AUDIO_DETECTION_BATTERY
