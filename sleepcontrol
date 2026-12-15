@@ -78,28 +78,6 @@ wait_for_config() {
 
 wait_for_config
 
-#if [[ ! -f "$SUSPEND_APPLIED_FLAG" ]]; then
-#    INSTALL_DIR="$(dirname "$(readlink -f "$0")")"
-#    if [[ -f "$CONFIG_FILE" ]]; then
-#        SUSPEND_MODE=$(grep "^SUSPEND_MODE=" "$CONFIG_FILE" | cut -d'=' -f2)
-#       if [[ "$SUSPEND_MODE" == "freeze" || "$SUSPEND_MODE" == "deep" ]]; then
-#           echo "$SUSPEND_MODE" | sudo tee /usr/share/power_manager/suspend_mode >/dev/null 2>&1
-#           echo "$SUSPEND_MODE" | sudo tee /var/run/power_manager/power/initial_suspend_mode >/dev/null 2>&1
-#            sudo restart powerd >/dev/null
-
-#            if [[ "$SUSPEND_MODE" == "freeze" ]]; then
-#                echo "$CHROME_MILESTONE" | sudo tee "$CHARD_ROOT/.chard_chrome" > /dev/null
-#                echo "s2idle" | sudo tee /sys/power/mem_sleep >/dev/null 2>&1
-#                echo "s2idle" | sudo tee /var/run/power_manager/power/initial_suspend_mode >/dev/null 2>&1
-#            else
-#                echo "deep" | sudo tee /sys/power/mem_sleep >/dev/null 2>&1
-#                echo "deep" | sudo tee /var/run/power_manager/power/initial_suspend_mode >/dev/null 2>&1
-#            fi
-#            touch "$SUSPEND_APPLIED_FLAG"
-#        fi
-#    fi
-#fi
-
 get_battery_info() {
     local last
     last=$(grep -E 'On battery at|On AC|On USB|line_power' "$BATTERY_STATUS_PATH" 2>/dev/null | tail -n1)
@@ -227,7 +205,7 @@ resolve_config_file() {
 
 config_signature() {
     if [[ -f "$CONFIG_FILE" ]]; then
-        stat -c '%i:%s:%Y' "$CONFIG_FILE" 2>/dev/null
+        md5sum "$CONFIG_FILE" 2>/dev/null | cut -d' ' -f1
     else
         printf 'missing'
     fi
@@ -262,7 +240,10 @@ set_startup_flag() {
     resolve_config_file
     [[ -f "$CONFIG_FILE" ]] || return 1
     if grep -qi '^[[:space:]]*STARTUP_SLEEPCONTROL=' "$CONFIG_FILE" 2>/dev/null; then
-        sed -i "s/^[[:space:]]*STARTUP_SLEEPCONTROL=.*/STARTUP_SLEEPCONTROL=$value/" "$CONFIG_FILE" 2>/dev/null
+        current=$(grep -i '^[[:space:]]*STARTUP_SLEEPCONTROL=' "$CONFIG_FILE" 2>/dev/null | tail -n1 | sed 's/^[[:space:]]*//' | tr -d '\r')
+        if [[ "$current" != "STARTUP_SLEEPCONTROL=$value" ]]; then
+            sed -i "s/^[[:space:]]*STARTUP_SLEEPCONTROL=.*/STARTUP_SLEEPCONTROL=$value/" "$CONFIG_FILE" 2>/dev/null
+        fi
     else
         echo "STARTUP_SLEEPCONTROL=$value" >> "$CONFIG_FILE" 2>/dev/null
     fi
@@ -395,19 +376,7 @@ validate_config() {
     if (( POWER_BACKLIGHT > POWER_DELAY )); then POWER_BACKLIGHT=$POWER_DELAY; fi
     if (( POWER_DIM_DELAY > POWER_BACKLIGHT )); then POWER_DIM_DELAY=$POWER_BACKLIGHT; fi
 
-
-    #if [[ -z "$SUSPEND_MODE" || ( "$SUSPEND_MODE" != "freeze" && "$SUSPEND_MODE" != "deep" ) ]]; then
-    #    if [[ -f "/usr/share/power_manager/suspend_mode" ]]; then
-    #        SUSPEND_MODE=$(cat /usr/share/power_manager/suspend_mode)
-    #        if [[ "$SUSPEND_MODE" != "freeze" && "$SUSPEND_MODE" != "deep" ]]; then
-    #            SUSPEND_MODE="freeze"
-    #        fi
-    #    else
-    #        SUSPEND_MODE="freeze"
-    #    fi
-    #fi
 }
-
 
 save_config() {
     validate_config
@@ -1215,6 +1184,12 @@ echo "${RESET}"
        
         ;;
     __sleepcontrol_monitor__)
+        MONITOR_LOCK_FILE="/tmp/.sleepcontrol_monitor.lock"
+        exec 200>"$MONITOR_LOCK_FILE"
+        if ! flock -n 200; then
+            echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Another SleepControl monitor is already running; exiting duplicate.${RESET}" >> "$LOG_FILE"
+            exit 0
+        fi
         monitor_idle_activity
         ;;
         --h|-h|h|--help|-help|help)
