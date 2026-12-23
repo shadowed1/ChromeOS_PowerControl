@@ -121,6 +121,8 @@ case "$choice" in
         sudo rm -f "/usr/local/bin/sleepcontrol_conf.sh" 2>/dev/null
         sudo rm -f "/usr/local/bin/batterycontrol_conf.sh" 2>/dev/null
         sudo rm -f "/usr/local/bin/gpucontrol_conf.sh" 2>/dev/null
+        sudo rm -f "/usr/local/bin/arc.sh" 2>/dev/null
+        sudo rm -f "/usr/local/bin/gpucontrol_conf.sh" 2>/dev/null
         sudo rm -f "$INSTALL_DIR/.saved_brightness" 2>/dev/null
         rm -rf /home/chronos/user/MyFiles/Downloads/ChromeOS_PowerControl_Config 2>/dev/null
         rm -rf /home/chronos/user/MyFiles/Downloads/.ChromeOS_PowerControl_Config 2>/dev/null
@@ -132,7 +134,8 @@ case "$choice" in
         remove_file_with_message "$INSTALL_DIR/LICENSE"
         remove_file_with_message "$INSTALL_DIR/README.md"
         remove_file_with_message "$INSTALL_DIR/Uninstall_ChromeOS_PowerControl.sh"
-
+        remove_file_with_message "$INSTALL_DIR/arc.sh"
+        remove_file_with_message "$INSTALL_DIR/deep_suspend_battery.sh"
         if [ -d "$INSTALL_DIR" ] && [ -z "$(ls -A "$INSTALL_DIR")" ]; then
             sudo rm -rf "$INSTALL_DIR" && echo "Removed: $INSTALL_DIR"
         else
