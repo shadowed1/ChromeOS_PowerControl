@@ -12,9 +12,6 @@ CYAN=$'\033[36m'
 BOLD=$'\033[1m'
 RESET=$'\033[0m'
 
-MAX_SLEEP_SECONDS=$((72 * 3600))
-WAKE_INTERVAL=43200
-
 set_sleep_mode() {
   if [ ! -e /sys/power/mem_sleep ]; then
     echo "/sys/power/mem_sleep not found."
@@ -38,42 +35,19 @@ set_sleep_mode() {
 
 set_sleep_mode
 
-session_start="$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null)"
-[[ -n "$session_start" ]] || session_start="$(printf '%(%s)T' -1)"
+sync
+sudo stop tlsdated >/dev/null 2>&1
+cras_test_client --suspend 30 >/dev/null 2>&1
+sleep 0.1
 
-total_sleep=0
+start_time="$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null)"
+echo mem | sudo tee /sys/power/state >/dev/null 2>&1
+end_time="$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null)"
 
-while true; do
-  sync
-
-  echo 0 | sudo tee /sys/class/rtc/rtc0/wakealarm > /dev/null 2>&1
-  echo "+${WAKE_INTERVAL}" | sudo tee /sys/class/rtc/rtc0/wakealarm > /dev/null 2>&1
-
-  sudo stop tlsdated >/dev/null 2>&1
-  cras_test_client --suspend 30 >/dev/null 2>&1
-  sleep 0.1
-
-  start_time="$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null)"
-  echo mem | sudo tee /sys/power/state >/dev/null 2>&1
-  end_time="$(cat /sys/class/rtc/rtc0/since_epoch 2>/dev/null)"
-
-  sudo start tlsdated >/dev/null 2>&1
-  cras_test_client --suspend 0 >/dev/null 2>&1
-
-  if [[ -n "$start_time" && -n "$end_time" ]]; then
+if [[ -n "$start_time" && -n "$end_time" ]]; then
     actual_sleep_time=$(( end_time - start_time ))
-    total_sleep=$(( total_sleep + actual_sleep_time ))
-    echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Battery suspend: slept ${actual_sleep_time}s, total ${total_sleep}s / ${MAX_SLEEP_SECONDS}s${RESET}" >> "$LOG_FILE"
-  else
-    echo "${YELLOW}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Could not read RTC time${RESET}" >> "$LOG_FILE"
-  fi
+    echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Battery suspend: slept ${RESET}${YELLOW}${actual_sleep_time}s${RESET}" >> "$LOG_FILE"
+fi
 
-  if [ "$total_sleep" -ge "$MAX_SLEEP_SECONDS" ]; then
-    echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Battery sleep loop reached ${MAX_SLEEP_SECONDS}s (72 hours), initiating shutdown${RESET}" >> "$LOG_FILE"
-    sync
-    sudo shutdown -h now >> "$LOG_FILE" 2>&1
-    exit 0
-  fi
-
-  sleep 15
-done
+sudo start tlsdated >/dev/null 2>&1
+cras_test_client --suspend 0 >/dev/null 2>&1
