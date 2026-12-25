@@ -136,7 +136,7 @@ validate_config() {
 
     if (( HOTZONE >= MAX_TEMP )); then
         echo "Warning: HOTZONE >= MAX_TEMP, adjusting."
-        MIN_TEMP=$(( MAX_TEMP - 10 ))
+        HOTZONE=$(( MAX_TEMP - 10 ))
     fi
 
     if (( HOTZONE < 50 )); then
