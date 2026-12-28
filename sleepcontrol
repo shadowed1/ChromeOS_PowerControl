@@ -43,6 +43,105 @@ CONF_SOURCE="$INSTALL_DIR/sleepcontrol.conf"
 CONF_TARGET="/etc/init/sleepcontrol.conf"
 DEEP_SUSPEND="$INSTALL_DIR/deep_suspend.sh"
 DEEP_SUSPEND_BATTERY="$INSTALL_DIR/deep_suspend_battery.sh"
+TAIL_PID_FILE="$INSTALL_DIR/.sleepcontrol_tail_pid"
+FAKE_ACTIVITY_PID_FILE="$INSTALL_DIR/.sleepcontrol_fake_activity_pid"
+MONITOR_LOCK_FILE="/tmp/.sleepcontrol_monitor.lock"
+
+sleepcontrol_kill_pid_tree() {
+    local pid=$1
+    [[ -z "$pid" ]] && return 0
+    if ! kill -0 "$pid" 2>/dev/null; then
+        return 0
+    fi
+
+    local children
+    children=$(pgrep -P "$pid" 2>/dev/null || true)
+    if [[ -n "$children" ]]; then
+        kill -TERM $children 2>/dev/null || true
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    sleep 0.1
+
+    if kill -0 "$pid" 2>/dev/null; then
+        if [[ -n "$children" ]]; then
+            kill -KILL $children 2>/dev/null || true
+        fi
+        kill -KILL "$pid" 2>/dev/null || true
+    fi
+}
+
+sleepcontrol_list_monitor_pids() {
+    local pid args seen=""
+    for pid in $(pgrep -f '__sleepcontrol_monitor__' 2>/dev/null || true); do
+        [[ "$pid" == "$$" ]] && continue
+        [[ -r "/proc/$pid/cmdline" ]] || continue
+        args=$(tr '\0' '\n' < "/proc/$pid/cmdline" 2>/dev/null || true)
+        grep -qx '__sleepcontrol_monitor__' <<< "$args" || continue
+        grep -q 'sleepcontrol' <<< "$args" || continue
+        [[ " $seen " == " $pid " ]] && continue
+        seen="$seen $pid"
+        printf '%s\n' "$pid"
+    done
+
+    if [[ -f "$PID_FILE" ]]; then
+        pid=$(head -n1 "$PID_FILE" 2>/dev/null || true)
+        if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+            [[ " $seen " == " $pid " ]] || printf '%s\n' "$pid"
+        fi
+    fi
+}
+
+sleepcontrol_kill_process_tree() {
+    local pid=$1 signal=${2:-TERM}
+    [[ -z "$pid" ]] && return 0
+    kill -0 "$pid" 2>/dev/null || return 0
+
+    local child
+    for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+        sleepcontrol_kill_process_tree "$child" "$signal"
+    done
+
+    kill -"$signal" "$pid" 2>/dev/null || true
+}
+
+sleepcontrol_cleanup_tail_processes() {
+    local pid pids
+
+    if [[ -n "${tail_pid:-}" ]]; then
+        sleepcontrol_kill_pid_tree "$tail_pid"
+    fi
+
+    if [[ -f "$FAKE_ACTIVITY_PID_FILE" ]]; then
+        pid=$(head -n1 "$FAKE_ACTIVITY_PID_FILE" 2>/dev/null || true)
+        if [[ -n "$pid" ]]; then
+            sleepcontrol_kill_process_tree "$pid" TERM
+            sleepcontrol_kill_process_tree "$pid" KILL
+            rm -f "$FAKE_ACTIVITY_PID_FILE" 2>/dev/null || true
+        fi
+    fi
+
+    if [[ -f "$TAIL_PID_FILE" ]]; then
+        pid=$(head -n1 "$TAIL_PID_FILE" 2>/dev/null || true)
+        if [[ -n "$pid" ]]; then
+            sleepcontrol_kill_pid_tree "$pid"
+            rm -f "$TAIL_PID_FILE" 2>/dev/null || true
+        fi
+    fi
+
+    pids=$(pgrep -f 'tail -[Ff].*sleepcontrol.log' 2>/dev/null || true)
+    if [[ -n "$pids" ]]; then
+        kill -TERM $pids 2>/dev/null || true
+        sleep 0.1
+        kill -KILL $pids 2>/dev/null || true
+    fi
+
+    pids=$(pgrep -f 'tail -[Ff].*power_manager/powerd.LATEST' 2>/dev/null || true)
+    if [[ -n "$pids" ]]; then
+        kill -TERM $pids 2>/dev/null || true
+        sleep 0.1
+        kill -KILL $pids 2>/dev/null || true
+    fi
+}
 
 run_deep_suspend() {
     if [[ "$STATUS" == "Discharging" ]]; then
@@ -500,6 +599,14 @@ monitor_idle_activity() {
         return 0
     fi
     tail_pid=""
+    sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
+    self_cleanup() {
+        if (( sending_fake_activity == 1 )); then
+            stop_fake_activity
+        fi
+        sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
+    }
+    trap 'self_cleanup' EXIT INT TERM
     refresh_tail
     update_status 1
     wait_for_config
@@ -555,18 +662,20 @@ monitor_idle_activity() {
     }
     
     refresh_tail() {
-        if [[ -n "$tail_pid" ]] && kill -0 "$tail_pid" 2>/dev/null; then
-            kill "$tail_pid" 2>/dev/null
-            wait "$tail_pid" 2>/dev/null
-        fi
-    
+        sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
+        tail_pid=""
+
         exec 3< <(
-        tail -Fn0 /var/log/power_manager/powerd.LATEST |
-        while IFS= read -r line; do
-            sleep 0.04
-            printf '%s\n' "$line"
-        done
-    )
+            printf '%s\n' "$BASHPID" > "$TAIL_PID_FILE"
+            tail -Fn0 /var/log/power_manager/powerd.LATEST |
+            while IFS= read -r line; do
+                sleep 0.04
+                printf '%s\n' "$line"
+            done
+        )
+
+        sleep 0.05
+        tail_pid=$(head -n1 "$TAIL_PID_FILE" 2>/dev/null || true)
     }
 
     post_suspend_reset() {
@@ -583,12 +692,21 @@ monitor_idle_activity() {
         if (( sending_fake_activity == 0 )); then
             
             (
+                trap - EXIT
+                trap 'exit 0' TERM INT
                 while [ -f "$RUN_FLAG" ]; do
-                    sleep "$(fake_activity_interval)"
-                    send_fake_activity
+                    target=$(fake_activity_interval)
+                    elapsed=0
+                    while (( elapsed < target )); do
+                        [[ -f "$RUN_FLAG" ]] || break
+                        sleep 1
+                        (( elapsed++ ))
+                    done
+                    [[ -f "$RUN_FLAG" ]] && send_fake_activity
                 done
             ) &
             fake_activity_pid=$!
+            printf '%s\n' "$fake_activity_pid" > "$FAKE_ACTIVITY_PID_FILE" 2>/dev/null || true
             sending_fake_activity=1
             echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Starting simulated activity loop... (PID $fake_activity_pid)${RESET}" >> "$LOG_FILE"
         fi
@@ -605,6 +723,7 @@ monitor_idle_activity() {
     
             sending_fake_activity=0
             fake_activity_pid=0
+            rm -f "$FAKE_ACTIVITY_PID_FILE" 2>/dev/null || true
     
             echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Stopping simulated activity loop...${RESET}" >> "$LOG_FILE"
         fi
@@ -951,45 +1070,75 @@ monitor_idle_activity() {
 }
 
 stop_monitoring() {
-    if [ -f "$PID_FILE" ]; then
-        PID=$(cat "$PID_FILE" 2>/dev/null)
-        if [[ -n "$PID" ]] && ps -p "$PID" > /dev/null 2>&1; then
-            echo "Stopping SleepControl (PID: $PID)..."
-            kill -- -"$PID" 2>/dev/null
-            kill "$PID" 2>/dev/null
-            sudo rm -f "$PID_FILE.lock" 2>/dev/null
+    local PID=""
+    local monitor_pids pid waited=0 pgid my_pgid
+
+    if [[ -f "$CONF_TARGET" ]]; then
+        if command -v initctl >/dev/null 2>&1; then
+            sudo initctl stop sleepcontrol 2>/dev/null || true
+        fi
+        if command -v systemctl >/dev/null 2>&1; then
+            sudo systemctl stop sleepcontrol 2>/dev/null || true
         fi
     fi
 
-    local stray_pids
-    stray_pids=$(pgrep -f "$SELF __sleepcontrol_monitor__" 2>/dev/null)
-    if [[ -n "$stray_pids" ]]; then
-        echo "Stopping stray monitor PIDs: $stray_pids"
-        kill $stray_pids 2>/dev/null
+    sudo rm -f "$RUN_FLAG" 2>/dev/null || true
+    sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
+    monitor_pids=$(sleepcontrol_list_monitor_pids)
+    if [[ -n "$monitor_pids" ]]; then
+        echo "Stopping SleepControl monitor PID(s): $(printf '%s ' $monitor_pids)"
+        for pid in $monitor_pids; do
+            sleepcontrol_kill_process_tree "$pid" TERM
+        done
     fi
 
-    local waited=0
-    while pgrep -f "$SELF __sleepcontrol_monitor__" > /dev/null 2>&1 && (( waited < 50 )); do
+    if [[ -f "$PID_FILE" ]]; then
+        PID=$(head -n1 "$PID_FILE" 2>/dev/null || true)
+        if [[ -n "$PID" ]] && ps -p "$PID" > /dev/null 2>&1; then
+            pgid=$(ps -o pgid= -p "$PID" 2>/dev/null | tr -d ' ')
+            my_pgid=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ')
+            if [[ -n "$pgid" ]] && [[ "$pgid" != "$my_pgid" ]]; then
+                kill -- -"$pgid" 2>/dev/null || true
+            fi
+            kill "$PID" 2>/dev/null || true
+        fi
+        sudo rm -f "$PID_FILE.lock" 2>/dev/null || true
+    fi
+
+    while [[ -n "$(sleepcontrol_list_monitor_pids)" ]] && (( waited < 50 )); do
         sleep 0.1
         (( waited++ ))
     done
 
-    stray_pids=$(pgrep -f "$SELF __sleepcontrol_monitor__" 2>/dev/null)
-    if [[ -n "$stray_pids" ]]; then
-        kill -9 $stray_pids 2>/dev/null
-        sleep 0.1
+    monitor_pids=$(sleepcontrol_list_monitor_pids)
+    if [[ -n "$monitor_pids" ]]; then
+        echo "Force stopping stale SleepControl monitor PID(s): $(printf '%s ' $monitor_pids)"
+        for pid in $monitor_pids; do
+            sleepcontrol_kill_process_tree "$pid" KILL
+        done
+        sleep 0.2
+    fi
+
+    sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
+
+    monitor_pids=$(sleepcontrol_list_monitor_pids)
+    if [[ -n "$monitor_pids" ]]; then
+        echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Warning: SleepControl monitor processes still running: $(printf '%s ' $monitor_pids)${RESET}" >> "$LOG_FILE"
     fi
 
     local stopped_pid=${PID:-"unknown"}
     sudo rm -f "$RUN_FLAG"
     sudo rm -f "$PID_FILE"
+    sudo rm -f "$TAIL_PID_FILE" 2>/dev/null || true
+    sudo rm -f "$FAKE_ACTIVITY_PID_FILE" 2>/dev/null || true
+    sudo rm -f "$MONITOR_LOCK_FILE" 2>/dev/null || true
     update_status 0
     echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - SleepControl Stopped (PID $stopped_pid)${RESET}"
 }
 
 case "$1" in
     start)
-        if pgrep -f "$SELF __sleepcontrol_monitor__" > /dev/null; then
+        if [[ -n "$(sleepcontrol_list_monitor_pids)" ]]; then
             echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - SleepControl is already running. ${RESET}" | tee -a "$LOG_FILE"
             exit 0
         fi
@@ -1157,9 +1306,10 @@ case "$1" in
         ;;
         status|"")
         load_config
-        if [ -f "$RUN_FLAG" ]; then
-            PID=$(cat "$PID_FILE")
-            if ps -p "$PID" > /dev/null 2>&1; then
+        monitor_pids=$(sleepcontrol_list_monitor_pids)
+        if [[ -n "$monitor_pids" ]]; then
+            PID=$(head -n1 "$PID_FILE" 2>/dev/null || true)
+            if ps -p "${PID:-0}" > /dev/null 2>&1; then
 echo "${BLUE}"
 echo "═════════════════════════════════════════════════════════════════════════════════════════════════════"
 echo "                          SleepControl Status: RUNNING (PID $PID)                                  "                                 
@@ -1172,7 +1322,14 @@ echo ""
 
             fi
 
-         else
+            monitor_groups=$(for p in $monitor_pids; do ps -o pgid= -p "$p" 2>/dev/null | tr -d ' '; done | sort -u)
+            monitor_group_count=$(printf '%s\n' $monitor_groups | grep -c .)
+            if (( monitor_group_count > 1 )); then
+                echo "  ${YELLOW}WARNING: ${monitor_group_count} separate SleepControl monitor instances are running (stale copies).${RESET}"
+                echo "  ${YELLOW}Run: sudo sleepcontrol stop   then   sudo sleepcontrol start${RESET}"
+            fi
+
+          else
 echo "${RED}"
 echo "═════════════════════════════════════════════════════════════════════════════════════════════════════"
 echo "                              SleepControl Status: STOPPED                                       "
@@ -1184,7 +1341,6 @@ echo "${RESET}"
        
         ;;
     __sleepcontrol_monitor__)
-        MONITOR_LOCK_FILE="/tmp/.sleepcontrol_monitor.lock"
         exec 200>"$MONITOR_LOCK_FILE"
         if ! flock -n 200; then
             echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Another SleepControl monitor is already running; exiting duplicate.${RESET}" >> "$LOG_FILE"
