@@ -46,6 +46,7 @@ DEEP_SUSPEND_BATTERY="$INSTALL_DIR/deep_suspend_battery.sh"
 TAIL_PID_FILE="$INSTALL_DIR/.sleepcontrol_tail_pid"
 FAKE_ACTIVITY_PID_FILE="$INSTALL_DIR/.sleepcontrol_fake_activity_pid"
 MONITOR_LOCK_FILE="/tmp/.sleepcontrol_monitor.lock"
+tail_pid=""
 
 sleepcontrol_kill_pid_tree() {
     local pid=$1
@@ -141,6 +142,23 @@ sleepcontrol_cleanup_tail_processes() {
         sleep 0.1
         kill -KILL $pids 2>/dev/null || true
     fi
+}
+
+refresh_tail() {
+    sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
+    tail_pid=""
+
+    exec 3< <(
+        printf '%s\n' "$BASHPID" > "$TAIL_PID_FILE"
+        tail -Fn0 /var/log/power_manager/powerd.LATEST |
+        while IFS= read -r line; do
+            sleep 0.04
+            printf '%s\n' "$line"
+        done
+    )
+
+    sleep 0.05
+    tail_pid=$(head -n1 "$TAIL_PID_FILE" 2>/dev/null || true)
 }
 
 run_deep_suspend() {
@@ -383,7 +401,11 @@ apply_startup_hook() {
 
 truncate_log() {
     if [[ -f "$LOG_FILE" ]] && [[ "$(stat -c%s "$LOG_FILE" 2>/dev/null || echo 0)" -gt 1048576 ]]; then
-        echo "${MAGENTA}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Truncated log file (exceeded 1MB) ${RESET}" | tee -a "$LOG_FILE"
+        local tmp="/tmp/.sleepcontrol_log_trim.$$"
+        sudo tail -n 1000 "$LOG_FILE" > "$tmp" 2>/dev/null || return 0
+        sudo tee "$LOG_FILE" < "$tmp" >/dev/null 2>&1
+        rm -f "$tmp" 2>/dev/null || true
+        echo "${MAGENTA}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Log trimmed to last 1000 lines (exceeded 1MB)${RESET}" >> "$LOG_FILE"
     fi
 }
 
@@ -601,7 +623,7 @@ monitor_idle_activity() {
     tail_pid=""
     sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
     self_cleanup() {
-        if (( sending_fake_activity == 1 )); then
+        if declare -f stop_fake_activity >/dev/null 2>&1 && [[ "${sending_fake_activity:-0}" == "1" ]]; then
             stop_fake_activity
         fi
         sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
@@ -620,10 +642,9 @@ monitor_idle_activity() {
     last_ts=$EPOCHSECONDS
     local last_log_ts=0
     local wake_grace_end=0
-
     echo "$BASHPID" > "$PID_FILE"
     touch "$RUN_FLAG"
-    echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - SleepControl started (PID $$)${RESET}" > "$LOG_FILE"
+    echo "${BLUE}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - SleepControl started (PID $$)${RESET}" >> "$LOG_FILE"
 
     local active=1
     local monitor_idle=0
@@ -661,23 +682,6 @@ monitor_idle_activity() {
         fi
     }
     
-    refresh_tail() {
-        sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
-        tail_pid=""
-
-        exec 3< <(
-            printf '%s\n' "$BASHPID" > "$TAIL_PID_FILE"
-            tail -Fn0 /var/log/power_manager/powerd.LATEST |
-            while IFS= read -r line; do
-                sleep 0.04
-                printf '%s\n' "$line"
-            done
-        )
-
-        sleep 0.05
-        tail_pid=$(head -n1 "$TAIL_PID_FILE" 2>/dev/null || true)
-    }
-
     post_suspend_reset() {
     last_ts=$EPOCHSECONDS
     idle_since=$EPOCHSECONDS
@@ -1072,7 +1076,6 @@ monitor_idle_activity() {
 stop_monitoring() {
     local PID=""
     local monitor_pids pid waited=0 pgid my_pgid
-
     if [[ -f "$CONF_TARGET" ]]; then
         if command -v initctl >/dev/null 2>&1; then
             sudo initctl stop sleepcontrol 2>/dev/null || true
@@ -1081,7 +1084,6 @@ stop_monitoring() {
             sudo systemctl stop sleepcontrol 2>/dev/null || true
         fi
     fi
-
     sudo rm -f "$RUN_FLAG" 2>/dev/null || true
     sleepcontrol_cleanup_tail_processes >/dev/null 2>&1
     monitor_pids=$(sleepcontrol_list_monitor_pids)
@@ -1124,6 +1126,9 @@ stop_monitoring() {
     monitor_pids=$(sleepcontrol_list_monitor_pids)
     if [[ -n "$monitor_pids" ]]; then
         echo "${RED}$(printf '%(%Y-%m-%d %H:%M:%S)T\n' -1) - Warning: SleepControl monitor processes still running: $(printf '%s ' $monitor_pids)${RESET}" >> "$LOG_FILE"
+    fi
+    if [[ -f "$LOG_FILE" ]]; then
+        sudo sh -c ': > "$1"' _ "$LOG_FILE" 2>/dev/null || true
     fi
 
     local stopped_pid=${PID:-"unknown"}
@@ -1352,7 +1357,7 @@ echo "${RESET}"
             show_help
         ;;
     monitor|mon)
-        tail -f /var/log/sleepcontrol.log
+        tail -f "$LOG_FILE" 2>&1 | grep --line-buffered -v 'file truncated'
         ;;
     powerd)
         tail -f /var/log/power_manager/powerd.LATEST
