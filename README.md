@@ -355,6 +355,7 @@ GPUControl, Fancontrol, and SleepControl. Added check to skip on-boot startup pr
 - 0.77: `GUI app now displays run status of each module.` <br><br>
 - 0.78: `Fixed SleepControl not stopping properly because it was missing .lock file removal.`
 - 0.79: `Fixed FanControl oscillation bug with DPTF management. Small various fixes. ` <br><br>
+- 0.80: `Fixed SleepControl occasionally not cleaning up orphaned pids on manual stoppage.` <br><br>
 <br>
 
 __Acknowledgements:__
